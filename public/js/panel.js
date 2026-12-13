@@ -993,14 +993,28 @@ VIEWS.ajustes = async (el) => {
       </section>
       <section class="card">
         <h2>Conexión de WhatsApp</h2>
-        <p class="muted small">Evolution API conectada al número del restaurante. Si la instancia tiene Chatwoot integrado, los mensajes y respuestas quedan ahí.</p>
-        <label class="field"><span>URL de Evolution API</span><input id="wUrl" value="${esc(w.url)}" placeholder="https://evolution.tudominio.com"></label>
-        <div class="row gap wrap">
-          <label class="field grow"><span>Instancia</span><input id="wInst" value="${esc(w.instance)}"></label>
-          <label class="field grow"><span>Versión</span><select id="wVer"><option value="v2" ${w.version !== 'v1' ? 'selected' : ''}>v2</option><option value="v1" ${w.version === 'v1' ? 'selected' : ''}>v1</option></select></label>
+        <label class="field"><span>Cómo se envían</span><select id="wMode">
+          <option value="evolution" ${w.mode !== 'chatwoot' ? 'selected' : ''}>Evolution API: a cada cliente</option>
+          <option value="chatwoot" ${w.mode === 'chatwoot' ? 'selected' : ''}>Chatwoot: todo a una conversación (pruebas)</option>
+        </select></label>
+        <div id="wEvo">
+          <p class="muted small mt">Evolution API conectada al número del restaurante. Si la instancia tiene Chatwoot integrado, las respuestas quedan ahí.</p>
+          <label class="field"><span>URL de Evolution API</span><input id="wUrl" value="${esc(w.url)}" placeholder="https://evolution.tudominio.com"></label>
+          <div class="row gap wrap">
+            <label class="field grow"><span>Instancia</span><input id="wInst" value="${esc(w.instance)}"></label>
+            <label class="field grow"><span>Versión</span><select id="wVer"><option value="v2" ${w.version !== 'v1' ? 'selected' : ''}>v2</option><option value="v1" ${w.version === 'v1' ? 'selected' : ''}>v1</option></select></label>
+          </div>
+          <label class="field"><span>API key</span><input id="wKey" type="password" value="${esc(w.apikey)}" autocomplete="off"></label>
         </div>
-        <label class="field"><span>API key</span><input id="wKey" type="password" value="${esc(w.apikey)}" autocomplete="off"></label>
-        <label class="field"><span>Link de Chatwoot (opcional)</span><input id="wCw" value="${esc(w.chatwootUrl)}" placeholder="https://chatwoot.tudominio.com"></label>
+        <label class="field"><span>Link de Chatwoot</span><input id="wCw" value="${esc(w.chatwootUrl)}" placeholder="https://chatwoot.tudominio.com"></label>
+        <div id="wCwBox">
+          <p class="muted small mt">Todos los mensajes de la app llegan a esta conversación, para probar sin escribirle a clientes reales.</p>
+          <div class="row gap wrap">
+            <label class="field grow"><span>Cuenta</span><input id="wCwAcc" inputmode="numeric" value="${esc(w.cwAccount)}" placeholder="4"></label>
+            <label class="field grow"><span>Conversación</span><input id="wCwConv" inputmode="numeric" value="${esc(w.cwConversation)}" placeholder="5"></label>
+          </div>
+          <label class="field"><span>Token de acceso</span><input id="wCwTok" type="password" value="${esc(w.cwToken)}" autocomplete="off"></label>
+        </div>
         <div class="row gap mt wrap"><button class="btn" id="wCheck">Probar conexión</button><span id="wState" class="muted small"></span></div>
         <div class="row gap mt"><input class="input" id="wTestPhone" placeholder="Número para prueba, ej: 5491123456789"><button class="btn" id="wTest">${icon('send', 14)} Enviar prueba</button></div>
       </section>
@@ -1028,7 +1042,17 @@ VIEWS.ajustes = async (el) => {
       paintUp();
     } catch (ex) { toast(ex.message, 'err'); }
   };
-  const wa = () => ({ url: $('#wUrl', el).value.trim(), instance: $('#wInst', el).value.trim(), apikey: $('#wKey', el).value.trim(), version: $('#wVer', el).value, chatwootUrl: $('#wCw', el).value.trim() });
+  const paintMode = () => {
+    const cw = $('#wMode', el).value === 'chatwoot';
+    $('#wEvo', el).hidden = cw;
+    $('#wCwBox', el).hidden = !cw;
+  };
+  $('#wMode', el).onchange = paintMode;
+  paintMode();
+  const wa = () => ({
+    mode: $('#wMode', el).value, url: $('#wUrl', el).value.trim(), instance: $('#wInst', el).value.trim(), apikey: $('#wKey', el).value.trim(), version: $('#wVer', el).value, chatwootUrl: $('#wCw', el).value.trim(),
+    cwAccount: $('#wCwAcc', el).value.trim(), cwConversation: $('#wCwConv', el).value.trim(), cwToken: $('#wCwTok', el).value.trim(),
+  });
   const save = async (silent) => {
     const body = {
       restaurant: { name: $('#rName', el).value.trim() || r.name, tagline: $('#rTag', el).value.trim(), address: $('#rAddr', el).value.trim(), reviewUrl: $('#rRev', el).value.trim(), color: $('#rColor', el).value, logo: img.logo, hero: img.hero },

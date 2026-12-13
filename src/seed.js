@@ -120,7 +120,7 @@ export const SEED_SETTINGS = {
     0: 'el postre va de regalo con tu plato principal',
     fallback: 'tenemos los platos de siempre recién hechos',
   },
-  whatsapp: { url: '', instance: '', apikey: '', version: 'v2', chatwootUrl: '' },
+  whatsapp: { mode: 'evolution', url: '', instance: '', apikey: '', version: 'v2', chatwootUrl: '', cwAccount: '', cwConversation: '', cwToken: '' },
   pins: { mozo: '1111', admin: '1234' },
 };
 

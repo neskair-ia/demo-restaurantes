@@ -101,7 +101,29 @@ async function readBody(req) {
 
 /* ---------- WhatsApp (Evolution API) ---------- */
 
+// Modo Chatwoot: igual que el flujo de n8n, publica el mensaje en una conversación fija.
+function chatwootBase(wa) {
+  try { return new URL(wa.chatwootUrl).origin; } catch { return ''; }
+}
+function chatwootReady(wa) {
+  return wa.mode === 'chatwoot' && chatwootBase(wa) && wa.cwAccount && wa.cwConversation && wa.cwToken;
+}
+function chatwootConv(wa) {
+  return `${chatwootBase(wa)}/api/v1/accounts/${encodeURIComponent(wa.cwAccount)}/conversations/${encodeURIComponent(wa.cwConversation)}`;
+}
+
 async function sendWhatsApp(wa, phone, text) {
+  if (wa.mode === 'chatwoot') {
+    if (!chatwootReady(wa)) throw new Error('Chatwoot sin configurar');
+    const r = await fetch(`${chatwootConv(wa)}/messages`, {
+      method: 'POST', headers: { 'content-type': 'application/json', api_access_token: wa.cwToken }, body: JSON.stringify({ content: text, message_type: 'outgoing' }),
+    });
+    if (!r.ok) {
+      const t = await r.text().catch(() => '');
+      throw new Error(`Chatwoot respondió ${r.status} ${t.slice(0, 180)}`);
+    }
+    return true;
+  }
   if (!wa.url || !wa.instance || !wa.apikey) throw new Error('WhatsApp sin configurar');
   const base = wa.url.replace(/\/+$/, '');
   const body = wa.version === 'v1'
@@ -118,6 +140,13 @@ async function sendWhatsApp(wa, phone, text) {
 }
 
 async function whatsappState(wa) {
+  if (wa.mode === 'chatwoot') {
+    if (!chatwootReady(wa)) return { ok: false, state: 'sin configurar' };
+    try {
+      const r = await fetch(chatwootConv(wa), { headers: { api_access_token: wa.cwToken } });
+      return { ok: r.ok, state: r.ok ? `Chatwoot, conversación ${wa.cwConversation}` : `error ${r.status}` };
+    } catch { return { ok: false, state: 'sin conexión' }; }
+  }
   if (!wa.url || !wa.instance || !wa.apikey) return { ok: false, state: 'sin configurar' };
   try {
     const r = await fetch(`${wa.url.replace(/\/+$/, '')}/instance/connectionState/${encodeURIComponent(wa.instance)}`, { headers: { apikey: wa.apikey } });
@@ -541,7 +570,7 @@ async function adminRoutes(req, env, url, parts, ctx) {
   if (what === 'settings') {
     if (method === 'GET') {
       const s = await getSettings(env);
-      return json({ ...s, whatsapp: { ...s.whatsapp, apikey: s.whatsapp.apikey ? '••••••••' : '' } });
+      return json({ ...s, whatsapp: { ...s.whatsapp, apikey: s.whatsapp.apikey ? '••••••••' : '', cwToken: s.whatsapp.cwToken ? '••••••••' : '' } });
     }
     if (method === 'PUT') {
       const b = await readBody(req);
@@ -551,6 +580,7 @@ async function adminRoutes(req, env, url, parts, ctx) {
         if (b[k] === undefined) continue;
         let v = b[k];
         if (k === 'whatsapp' && (!v.apikey || v.apikey === '••••••••')) v = { ...v, apikey: cur.whatsapp.apikey };
+        if (k === 'whatsapp' && (!v.cwToken || v.cwToken === '••••••••')) v = { ...v, cwToken: cur.whatsapp.cwToken };
         if (k === 'pins') {
           const mozo = String(v.mozo || '').trim(); const ad = String(v.admin || '').trim();
           if (!/^\d{4,8}$/.test(mozo) || !/^\d{4,8}$/.test(ad) || mozo === ad) return fail('Los PIN deben tener de 4 a 8 números y ser distintos');
@@ -720,7 +750,7 @@ async function adminRoutes(req, env, url, parts, ctx) {
     if (id === 'status' && method === 'GET') return json(await whatsappState(s.whatsapp));
     if (id === 'test' && method === 'POST') {
       const b = await readBody(req);
-      const phone = normPhone(b.phone);
+      const phone = normPhone(b.phone) || (s.whatsapp.mode === 'chatwoot' ? 'chatwoot' : null);
       if (!phone) return fail('Número inválido');
       try {
         await sendWhatsApp(s.whatsapp, phone, String(b.text || `Prueba de ${s.restaurant.name}: la conexión de WhatsApp funciona.`));
