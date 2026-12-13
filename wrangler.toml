@@ -1,6 +1,7 @@
 name = "mesaya"
 main = "src/worker.js"
 compatibility_date = "2026-11-01"
+account_id = "525aa86c79af2c6ca88d7f42d5971349"
 
 [assets]
 directory = "./public"
@@ -11,7 +12,7 @@ run_worker_first = ["/api/*"]
 [[d1_databases]]
 binding = "DB"
 database_name = "mesaya"
-database_id = "REEMPLAZAR_CON_EL_ID_DE_TU_BASE_D1"
+database_id = "2ee90fcd-8a4a-4736-8842-e0a5bd454b9a"
 
 [triggers]
 crons = ["* * * * *"]
