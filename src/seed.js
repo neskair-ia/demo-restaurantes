@@ -91,6 +91,8 @@ export const SEED_SETTINGS = {
     lunch: '12:00-15:30',
     dinner: '20:00-23:30',
     transferAlias: 'DONTITO.BODEGON',
+    onlyOpen: true,
+    closedDays: [],
   },
   loyalty: { enabled: true, visits: 5, discount: 10 },
   automations: {

@@ -258,3 +258,9 @@ body { background: #F2EDE4; }
 .up-box { width: 64px; height: 64px; border-radius: 12px; overflow: hidden; background: var(--bg); display: grid; place-items: center; color: var(--muted); border: 1px solid var(--line); }
 .up-box.wide { width: 120px; }
 .up-box img { width: 100%; height: 100%; object-fit: cover; }
+.daychips { display: flex; gap: 6px; flex-wrap: wrap; }
+.daychips label { cursor: pointer; position: relative; }
+.daychips input { position: absolute; opacity: 0; }
+.daychips span { display: inline-block; padding: 7px 12px; border-radius: 999px; border: 1.5px solid var(--line-2); font-size: 13px; font-weight: 600; }
+.daychips input:checked + span { background: var(--bad); border-color: var(--bad); color: #fff; }
+.daychips input:focus-visible + span { outline: 2px solid var(--ink); outline-offset: 2px; }

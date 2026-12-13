@@ -986,6 +986,9 @@ VIEWS.ajustes = async (el) => {
           <label class="field grow"><span>Horario mediodía</span><input id="oLunch" value="${esc(o.lunch)}" placeholder="12:00-15:30"></label>
           <label class="field grow"><span>Horario noche</span><input id="oDinner" value="${esc(o.dinner)}" placeholder="20:00-23:30"></label>
         </div>
+        <p class="label">Días cerrado</p>
+        <div class="daychips">${[[1, 'Lun'], [2, 'Mar'], [3, 'Mié'], [4, 'Jue'], [5, 'Vie'], [6, 'Sáb'], [0, 'Dom']].map(([d, n]) => `<label><input type="checkbox" data-closed="${d}" ${(o.closedDays || []).map(Number).includes(d) ? 'checked' : ''}><span>${n}</span></label>`).join('')}</div>
+        <label class="switch-row mt"><div><span>Retiro y delivery solo en horario</span><small class="muted">Fuera de horario solo se puede reservar. Desactivalo para hacer demos a cualquier hora.</small></div><label class="switch"><input type="checkbox" id="oOnlyOpen" ${o.onlyOpen !== false ? 'checked' : ''}><span></span></label></label>
         <div class="row gap wrap">
           <label class="field grow"><span>Máximo de personas por reserva</span><input type="number" min="1" id="oMax" value="${o.maxPeople}"></label>
           <label class="field grow"><span>Alias para transferencias</span><input id="oAlias" value="${esc(o.transferAlias)}"></label>
@@ -1059,7 +1062,9 @@ VIEWS.ajustes = async (el) => {
       ordering: {
         takeaway: $('#oTake', el).checked, delivery: $('#oDel', el).checked, reservations: $('#oRes', el).checked,
         deliveryFee: Math.max(0, Number($('#oFee', el).value) || 0), prepMinutes: Math.max(5, Number($('#oPrep', el).value) || 25),
-        lunch: $('#oLunch', el).value.trim(), dinner: $('#oDinner', el).value.trim(), maxPeople: Math.max(1, Number($('#oMax', el).value) || 12), transferAlias: $('#oAlias', el).value.trim(),
+        lunch: $('#oLunch', el).value.trim(), dinner: $('#oDinner', el).value.trim(),
+        closedDays: [...el.querySelectorAll('[data-closed]')].filter((i) => i.checked).map((i) => Number(i.dataset.closed)), onlyOpen: $('#oOnlyOpen', el).checked,
+        maxPeople: Math.max(1, Number($('#oMax', el).value) || 12), transferAlias: $('#oAlias', el).value.trim(),
       },
       whatsapp: wa(),
       pins: { mozo: $('#pMozo', el).value.trim(), admin: $('#pAdmin', el).value.trim() },

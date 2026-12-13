@@ -75,7 +75,8 @@ function localMinutes(tz, d = new Date()) {
 }
 const weekday = (dateStr) => new Date(dateStr + 'T12:00:00Z').getUTCDay();
 
-function slotsFor(ordering, date, tz) {
+// Turnos en minutos desde las 00:00. Si cierra después de medianoche, el fin pasa de 1440.
+function ranges(ordering) {
   const out = [];
   for (const range of [ordering.lunch, ordering.dinner]) {
     const m = /^(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})$/.exec(String(range || '').trim());
@@ -83,6 +84,38 @@ function slotsFor(ordering, date, tz) {
     const start = +m[1] * 60 + +m[2];
     let end = +m[3] * 60 + +m[4];
     if (end <= start) end += 1440;
+    out.push([start, end]);
+  }
+  return out;
+}
+const closedDays = (ordering) => (Array.isArray(ordering.closedDays) ? ordering.closedDays.map(Number) : []);
+const hhmm = (t) => `${String(Math.floor(t / 60) % 24).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+const addDays = (dateStr, n) => new Date(new Date(dateStr + 'T12:00:00Z').getTime() + n * 86400000).toISOString().slice(0, 10);
+
+function openState(ordering, tz) {
+  const today = localDate(tz);
+  const now = localMinutes(tz);
+  const closed = closedDays(ordering);
+  const rs = ranges(ordering);
+  // Turno de hoy, o turno de ayer que sigue después de medianoche.
+  const todayOpen = !closed.includes(weekday(today)) && rs.some(([a, b]) => now >= a && now < b);
+  const yesterday = addDays(today, -1);
+  const lateOpen = !closed.includes(weekday(yesterday)) && rs.some(([a, b]) => b > 1440 && now + 1440 < b);
+  if (todayOpen || lateOpen) return { now: true };
+  const names = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+  for (let i = 0; i < 8; i++) {
+    const d = addDays(today, i);
+    if (closed.includes(weekday(d))) continue;
+    const starts = rs.map(([a]) => a).filter((a) => i > 0 || a > now).sort((x, y) => x - y);
+    if (starts.length) return { now: false, next: `${i === 0 ? 'hoy' : i === 1 ? 'mañana' : 'el ' + names[weekday(d)]} a las ${hhmm(starts[0])}` };
+  }
+  return { now: false, next: '' };
+}
+
+function slotsFor(ordering, date, tz) {
+  if (closedDays(ordering).includes(weekday(date))) return [];
+  const out = [];
+  for (const [start, end] of ranges(ordering)) {
     for (let t = start; t <= end; t += 30) out.push(t);
   }
   const today = localDate(tz);
@@ -315,6 +348,10 @@ async function createOrder(env, body) {
   if (!['mesa', 'retiro', 'delivery', 'reserva'].includes(type)) throw new Error('Tipo de pedido inválido');
   if (type === 'retiro' && !s.ordering.takeaway) throw new Error('El retiro no está disponible');
   if (type === 'delivery' && !s.ordering.delivery) throw new Error('El delivery no está disponible');
+  if ((type === 'retiro' || type === 'delivery') && s.ordering.onlyOpen !== false) {
+    const st = openState(s.ordering, s.restaurant.timezone);
+    if (!st.now) throw new Error(`Ahora estamos cerrados.${st.next ? ` Abrimos ${st.next}.` : ''} Podés reservar para más tarde.`);
+  }
   let table = null;
   if (type === 'mesa') {
     table = Number(body.table);
@@ -377,6 +414,7 @@ async function publicRoutes(req, env, url, parts, ctx) {
     const tables = await env.DB.prepare(`SELECT COUNT(*) AS n FROM mesas WHERE active=1`).first();
     return json({
       tablesCount: tables.n,
+      open: s.ordering.onlyOpen === false ? { now: true } : openState(s.ordering, tz),
       restaurant: s.restaurant,
       ordering: s.ordering,
       loyalty: s.loyalty,

@@ -50,7 +50,7 @@ function route() {
     S.table = null;
     if (S.type === 'mesa') S.type = null;
     if (!S.type) S.type = store.get('mx_type');
-    if (S.type && !typeAvailable(S.type)) S.type = null;
+    if (S.type && (!typeAvailable(S.type) || isClosed(S.type))) S.type = null;
   }
   renderHome();
 }
@@ -178,12 +178,13 @@ function renderHome() {
         <p class="section-label">¿Cómo querés tu pedido?</p>
         <div class="mode-grid n${types.length}">
           ${types.map((t) => `
-            <button class="mode ${S.type === t ? 'on' : ''}" data-type="${t}">
+            <button class="mode ${S.type === t ? 'on' : ''} ${isClosed(t) ? 'closed' : ''}" data-type="${t}">
               ${icon({ reserva: 'calendar', retiro: 'store', delivery: 'bike' }[t], 22)}
               <strong>${{ reserva: 'Reservar mesa', retiro: 'Retiro', delivery: 'Delivery' }[t]}</strong>
-              <small>${{ reserva: 'Pedís y pagás antes', retiro: `Listo en ${ordering.prepMinutes} min`, delivery: ordering.deliveryFee ? `Envío ${money(ordering.deliveryFee)}` : 'Envío gratis' }[t]}</small>
+              <small>${isClosed(t) ? 'Cerrado ahora' : { reserva: 'Pedís y pagás antes', retiro: `Listo en ${ordering.prepMinutes} min`, delivery: ordering.deliveryFee ? `Envío ${money(ordering.deliveryFee)}` : 'Envío gratis' }[t]}</small>
             </button>`).join('')}
         </div>
+        ${!S.data.open?.now && types.some((t) => t !== 'reserva') ? `<p class="closed-note">${icon('clock', 16)}<span>Ahora estamos cerrados${S.data.open?.next ? `. Abrimos ${esc(S.data.open.next)}` : ''}.${typeAvailable('reserva') ? ' Podés reservar mesa con el pedido pago.' : ''}</span></p>` : ''}
         <div id="resSummary"></div>
       </section>` : ''}
 
@@ -271,7 +272,10 @@ function setupCatNav() {
   $$('.cat').forEach((s) => obs.observe(s));
 }
 
+const isClosed = (t) => (t === 'retiro' || t === 'delivery') && S.data.open && !S.data.open.now;
+
 function chooseType(t) {
+  if (isClosed(t)) { toast(`Ahora estamos cerrados${S.data.open.next ? `. Abrimos ${S.data.open.next}` : ''}`); return; }
   S.type = t;
   store.set('mx_type', t);
   $$('.mode').forEach((el) => el.classList.toggle('on', el.dataset.type === t));
@@ -620,6 +624,7 @@ function openCart() {
     if (!S.me) { s.close(); return askIdentity(); }
     if (!S.type) return toast('Elegí si comés en el local, retirás o delivery');
     if (S.type === 'reserva' && !validReservation()) return toast('Elegí día y hora de la reserva');
+    if (isClosed(S.type)) return toast(`Ahora estamos cerrados${S.data.open.next ? `. Abrimos ${S.data.open.next}` : ''}. Podés reservar mesa.`);
     if (S.type === 'delivery' && S.address.trim().length < 5) { toast('Escribí la dirección de entrega'); $('#cAddr', el)?.focus(); return; }
     s.close();
     setTimeout(openPay, 230);
