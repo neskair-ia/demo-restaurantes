@@ -1,0 +1,23 @@
+const B = 'http://127.0.0.1:8789';
+const req = async (path, { method = 'GET', body, token } = {}) => {
+  const r = await fetch(B + path, { method, headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  return { s: r.status, d: await r.json().catch(() => ({})) };
+};
+const adm = (await req('/api/staff/login', { method: 'POST', body: { pin: '1234' } })).d.token;
+await req('/api/staff/settings', { method: 'PUT', token: adm, body: { loyalty: { enabled: true, visits: 1, discount: 10 } } });
+const phone = '54933' + String(Date.now()).slice(-8);
+const me = (await req('/api/public/customer', { method: 'POST', body: { name: 'Sofía Paz', phone } })).d;
+const menu = (await req('/api/public/menu')).d;
+const gas = menu.products.find((p) => p.name.startsWith('Gaseosa'));
+await req('/api/public/order', { method: 'POST', body: { token: me.token, type: 'retiro', items: [{ productId: gas.id, qty: 1, options: { sabor: ['coca'] } }] } });
+const m1 = (await req('/api/public/me?token=' + me.token)).d;
+console.log('visits', m1.visits, 'reward', m1.rewardAvailable);
+let msgs = (await req('/api/staff/messages', { token: adm })).d.filter((m) => m.phone === phone);
+console.log('scheduled', msgs.map((m) => m.kind + ':' + m.status + ':' + m.send_at));
+await new Promise((x) => setTimeout(x, 32000));
+const cron = await fetch(B + '/cdn-cgi/handler/scheduled').then((r) => r.status + ' ' + r.statusText).catch((e) => e.message);
+console.log('cron', cron);
+await new Promise((x) => setTimeout(x, 2000));
+msgs = (await req('/api/staff/messages', { token: adm })).d.filter((m) => m.phone === phone);
+for (const m of msgs) console.log(m.kind, m.status, m.error, '\n' + m.body);
+await req('/api/staff/settings', { method: 'PUT', token: adm, body: { loyalty: { enabled: true, visits: 5, discount: 10 } } });

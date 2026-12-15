@@ -30,6 +30,7 @@ App de restaurante (demo "Don Tito", bodegón porteño) para mostrarle a dueños
 - `public/js/lib.js`: utilidades.
 - `public/css/*`: estilos.
 - `public/img/*`: fotos de Wikimedia; los créditos están en `CREDITOS-FOTOS.md`.
+- `scripts/`: pruebas automáticas y generador de datos de muestra (ver `scripts/LEEME.md`).
 - `wrangler.toml`: Worker `mesaya`, cuenta `525aa86c79af2c6ca88d7f42d5971349` y base D1 `mesaya`.
 
 ## Cómo se publica
@@ -58,7 +59,7 @@ App de restaurante (demo "Don Tito", bodegón porteño) para mostrarle a dueños
 ## Datos de muestra
 - 30 clientes (`549000…`), unos 180 pedidos, 40 reservas, unos 235 mensajes y 69 opiniones, la mayoría de 4 y 5 estrellas.
 - Alrededor de un tercio de las ventas vino por mensajes.
-- Se generan con el script `gensample.cjs`, que está fuera del repositorio. Para empezar de cero, se borran las tablas de clientes, pedidos, reservas, mensajes y opiniones.
+- Se generan con `scripts/gensample.cjs`. Los pasos están en `scripts/LEEME.md`.
 
 ## Pendientes
 - Conectar Cloudflare con GitHub (lo hace el dueño de la cuenta) y comprobar `/version.txt`.
