@@ -11,7 +11,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/css/base.css">
   <script type="module">
-    const panel = location.pathname.startsWith('/panel');
+    const panel = /^(\/[\w-]+)?\/panel/.test(location.pathname);
     const css = document.createElement('link');
     css.rel = 'stylesheet';
     css.href = panel ? '/css/panel.css' : '/css/cliente.css';

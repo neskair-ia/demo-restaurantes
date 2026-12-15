@@ -101,6 +101,7 @@ export const SEED_PRODUCTS = [
 export const SEED_SETTINGS = {
   restaurant: {
     name: 'Don Tito',
+    slug: 'dontito',
     tagline: 'Bodegón porteño',
     address: 'Av. Corrientes 1234, CABA',
     phone: '',
@@ -122,11 +123,14 @@ export const SEED_SETTINGS = {
     dinner: '20:00-23:30',
     transferAlias: 'DONTITO.BODEGON',
     onlyOpen: true,
+    tips: [10, 15, 20],
     closedDays: [],
   },
   loyalty: { enabled: true, visits: 5, discount: 10 },
   automations: {
     demo: true,
+    demoReview: 2,
+    demoComeback: 3,
     confirm: {
       enabled: true,
       text: 'Hola {nombre}, recibimos tu pedido #{pedido} en {restaurante}. Total pagado: {total}.\n{detalle}\nSeguilo acá: {link_pedido}',
@@ -142,7 +146,7 @@ export const SEED_SETTINGS = {
     },
     review: {
       enabled: true,
-      delayMinutes: 90,
+      delayMinutes: 120,
       text: 'Hola {nombre}, gracias por venir a {restaurante}. ¿Cómo estuvo todo? Calificanos en un toque: {link_opinion}\n{progreso}',
     },
     comeback: {
@@ -171,7 +175,7 @@ export const SEED_SETTINGS = {
   },
   alerts: { contacts: [] },
   whatsapp: { mode: 'evolution', url: '', instance: '', apikey: '', version: 'v2', chatwootUrl: '', cwAccount: '', cwConversation: '', cwToken: '' },
-  pins: { mozo: '1111', admin: '1234' },
+  pins: { mozo: '0000', admin: '1234' },
 };
 
 export const SEED_TABLES = 12;

@@ -1,4 +1,5 @@
 import { $, $$, esc, money, api, toast, icon, openSheet, confirmBox, setBrand, store, fmtTime, fmtDateTime, fmtDay, ago, resizeImage } from './lib.js';
+const LOC = location.origin + (location.pathname.split('/panel')[0] || '/dontito');
 import qrcode from '/vendor/qrcode.mjs';
 
 const app = $('#app');
@@ -120,7 +121,7 @@ function renderShell() {
         </nav>
         <div class="side-foot">
           <button class="nav-btn" id="sound">${icon('volume', 19)}<span>Activar sonido</span></button>
-          <a class="nav-btn" href="/" target="_blank" rel="noopener">${icon('link', 19)}<span>Ver carta</span></a>
+          <a class="nav-btn" href="${LOC}" target="_blank" rel="noopener">${icon('link', 19)}<span>Ver carta</span></a>
           <button class="nav-btn" id="out">${icon('logout', 19)}<span>Salir</span></button>
           <p class="made-by">Desarrollado por Neskair</p>
         </div>
@@ -295,6 +296,8 @@ VIEWS.pedidos = async (el, live) => {
   el.dataset.sig = sig(f.orders);
   el.innerHTML = html;
   el.onclick = async (e) => {
+    const pr = e.target.closest('[data-print]');
+    if (pr) return printTicket(f.orders.find((o) => o.id === Number(pr.dataset.print)));
     const b = e.target.closest('[data-next]');
     if (b) {
       b.disabled = true;
@@ -331,11 +334,26 @@ function orderCard(o, action, next) {
       </ul>
       ${o.notes ? `<p class="onote">${esc(o.notes)}</p>` : ''}
       <footer>
-        <span class="paid">${icon('check', 14)} Pagado ${money(o.total)}<small>${PAY[o.payment_method] || ''}${o.discount ? ' · con descuento' : ''}</small></span>
+        <span class="paid">${icon('check', 14)} Pagado ${money(o.total)}<small>${PAY[o.payment_method] || ''}${o.discount ? ' · con descuento' : ''}${o.tip ? ` · propina ${money(o.tip)}` : ''}</small></span>
+        <button class="link" data-print="${o.id}">Comanda</button>
         ${o.status !== 'entregado' ? `<button class="link-danger" data-cancel="${o.id}">Cancelar</button>` : ''}
       </footer>
       ${o.status !== 'entregado' ? `<button class="btn ${o.status === 'listo' ? 'ok' : 'primary'} block" data-next="${next}" data-id="${o.id}">${esc(action)}</button>` : ''}
     </article>`;
+}
+
+// Comanda para la cocina: se abre en una ventana chica y se imprime sola.
+function printTicket(o) {
+  if (!o) return;
+  const w = window.open('', 'comanda', 'width=380,height=600');
+  if (!w) return toast('Permití las ventanas emergentes para imprimir', 'err');
+  w.document.write(`<!doctype html><meta charset="utf-8"><title>Comanda #${o.id}</title><style>body{font:16px/1.35 ui-monospace,Menlo,Consolas,monospace;margin:12px;width:72mm}h1{font-size:22px;margin:0 0 2px}p{margin:2px 0}hr{border:0;border-top:2px dashed #000;margin:10px 0}li{margin:6px 0;list-style:none}ul{padding:0;margin:0}b{font-size:19px}small{display:block;padding-left:28px}</style>
+    <h1>${esc(orderWhere(o))}</h1><p>Pedido #${o.id} · ${esc(fmtTime(o.created_at, TZ()))}</p>${o.customer_name ? `<p>${esc(o.customer_name)}</p>` : ''}<hr>
+    <ul>${o.items.map((it) => `<li><b>${it.qty}× ${esc(it.name)}</b>${it.options.length ? `<small>${esc(it.options.map((x) => x.name).join(' · '))}</small>` : ''}${it.note ? `<small>» ${esc(it.note)}</small>` : ''}</li>`).join('')}</ul>
+    ${o.notes ? `<hr><p>» ${esc(o.notes)}</p>` : ''}<hr><p>Desarrollado por Neskair</p>`);
+  w.document.close();
+  w.focus();
+  setTimeout(() => { w.print(); }, 250);
 }
 
 VIEWS.llamados = async (el, live) => {
@@ -422,6 +440,19 @@ VIEWS.reservas = async (el, live) => {
 
 /* ---------- Resumen ---------- */
 
+// Horas pico: pedidos por hora en los últimos 30 días.
+function peakCard(peak) {
+  const hs = Object.keys(peak).map(Number);
+  if (!hs.length) return '';
+  const from = Math.min(...hs), to = Math.max(...hs);
+  const max = Math.max(1, ...Object.values(peak));
+  const top = Object.entries(peak).sort((a, b) => b[1] - a[1])[0][0];
+  const list = [];
+  for (let h = from; h <= to; h++) list.push(h);
+  return `<section class="card"><div class="row between"><h2>Horas pico</h2><span class="muted small">Últimos 30 días · más pedidos a las ${top} h</span></div>
+    <div class="bars">${list.map((h) => `<div class="bar"><span style="height:${Math.round(((peak[h] || 0) / max) * 100)}%" title="${peak[h] || 0} pedidos"></span><small>${h}</small></div>`).join('')}</div></section>`;
+}
+
 VIEWS.resumen = async (el) => {
   const [st, hist] = await Promise.all([call('/api/staff/stats'), call('/api/staff/orders')]);
   const max = Math.max(1, ...Object.values(st.perDay));
@@ -431,6 +462,8 @@ VIEWS.resumen = async (el) => {
     <div class="kpis">
       <div class="kpi"><small>Ventas de hoy</small><b>${money(st.today.total)}</b><span>${st.today.n} pedidos</span></div>
       <div class="kpi"><small>Últimos 7 días</small><b>${money(st.week.total)}</b><span>Ticket promedio ${money(avg)}</span></div>
+      <div class="kpi"><small>Este mes</small><b>${money(st.month.total)}</b><span>${st.month.n} pedidos · ticket ${money(st.month.n ? st.month.total / st.month.n : 0)}</span></div>
+      <div class="kpi"><small>Propinas del mes</small><b>${money(st.month.tips)}</b><span>Para el equipo</span></div>
       <div class="kpi"><small>Clientes</small><b>${st.customers.n || 0}</b><span>${st.customers.recurrentes || 0} volvieron más de una vez</span></div>
       <div class="kpi"><small>WhatsApp</small><b>${st.messages.enviados || 0}</b><span>${st.messages.resenas || 0} pedidos de reseña · ${st.messages.programados || 0} programados</span></div>
     </div>
@@ -446,6 +479,7 @@ VIEWS.resumen = async (el) => {
         ${st.byType.length ? `<div class="types">${st.byType.map((t) => `<span>${TYPE[t.type]} <b>${t.n}</b></span>`).join('')}</div>` : ''}
       </section>
     </div>
+    ${peakCard(st.peak)}
     <section class="card">
       <div class="row between"><h2>Historial de pedidos</h2><input type="date" class="input sm" id="histDate" value="${hist.date}"></div>
       <div id="hist"></div>
@@ -689,7 +723,7 @@ function qrSvg(text, size = 220) {
 
 VIEWS.mesas = async (el) => {
   const tables = (await call('/api/staff/tables')).filter((t) => t.active);
-  const origin = location.origin;
+  const origin = LOC;
   const name = P.info?.restaurant?.name || '';
   el.innerHTML = `
     <header class="vh row between no-print"><div><h1>Mesas y QR</h1><p class="muted">Imprimí un QR por mesa. Al escanearlo, el cliente pide y paga desde esa mesa.</p></div>
@@ -714,7 +748,7 @@ VIEWS.mesas = async (el) => {
           ${qrSvg(`${origin}/mesa/${t.number}`)}
           <p class="qr-table">Mesa ${t.number}</p>
           <p class="qr-hint">Escaneá para ver la carta, pedir y pagar</p>
-          <a class="no-print small" href="/mesa/${t.number}" target="_blank" rel="noopener">Probar</a>
+          <a class="no-print small" href="${origin}/mesa/${t.number}" target="_blank" rel="noopener">Probar</a>
         </div>`).join('')}
     </div>`;
   $('#print', el).onclick = () => window.print();
@@ -727,13 +761,20 @@ VIEWS.mesas = async (el) => {
 /* ---------- Clientes ---------- */
 
 VIEWS.clientes = async (el) => {
+  let group = 'todos';
   el.innerHTML = `
     <header class="vh row between"><div><h1>Clientes</h1><p class="muted">Se guardan solos la primera vez que entran por el link o el QR.</p></div>
       <input class="input search" id="q" placeholder="Buscar por nombre o teléfono"></header>
+    <div class="tabs" id="cgroups"></div>
     <section class="card flush"><div id="clist"><div class="loading"><span class="spinner"></span></div></div></section>`;
   const load = async () => {
-    const rows = await call('/api/staff/customers?q=' + encodeURIComponent($('#q', el).value));
+    const all = await call('/api/staff/customers?q=' + encodeURIComponent($('#q', el).value));
     const L = P.info?.loyalty || { visits: 5 };
+    const month = new Date().toISOString().slice(5, 7);
+    const old = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+    const G = { todos: ['Todos', () => true], nuevos: ['Nuevos', (c) => c.visits <= 1], frecuentes: ['Frecuentes', (c) => c.visits >= 3], dormidos: ['Dormidos (+30 días)', (c) => c.last_visit_date && c.last_visit_date < old], cumple: ['Cumplen este mes', (c) => (c.birthday || '').startsWith(month)] };
+    $('#cgroups', el).innerHTML = Object.entries(G).map(([k, [l, f]]) => `<button data-g="${k}" class="${group === k ? 'on' : ''}">${l} <span>${all.filter(f).length}</span></button>`).join('');
+    const rows = all.filter(G[group][1]);
     $('#clist', el).innerHTML = rows.length ? `<table class="tbl click"><thead><tr><th>Nombre</th><th>WhatsApp</th><th class="r">Visitas</th><th class="r">Gastado</th><th>Última visita</th><th>Fidelidad</th></tr></thead><tbody>
       ${rows.map((c) => `<tr data-c="${c.id}"><td><b>${esc(c.name)}</b>${c.sample ? ' <span class="pill">Muestra</span>' : ''}</td><td>+${esc(c.phone)}</td><td class="r">${c.visits}</td><td class="r">${money(c.total_spent)}</td><td>${c.last_visit_date ? esc(fmtDay(c.last_visit_date)) : '<span class="muted">-</span>'}</td>
         <td>${c.reward_available ? `<span class="pill ok">${L.discount}% off listo</span>` : `<span class="muted small">${c.visits % L.visits} de ${L.visits}</span>`}</td></tr>`).join('')}
@@ -741,7 +782,7 @@ VIEWS.clientes = async (el) => {
   };
   let t;
   $('#q', el).oninput = () => { clearTimeout(t); t = setTimeout(load, 250); };
-  el.onclick = (e) => { const r = e.target.closest('[data-c]'); if (r) openCustomer(Number(r.dataset.c)); };
+  el.onclick = (e) => { const g = e.target.closest('[data-g]'); if (g) { group = g.dataset.g; return load(); } const r = e.target.closest('[data-c]'); if (r) openCustomer(Number(r.dataset.c)); };
   await load();
 };
 
@@ -796,7 +837,8 @@ VIEWS.seguimiento = async (el) => {
   el.innerHTML = `
     <header class="vh"><h1>Fidelización</h1><p class="muted">Mensajes automáticos por WhatsApp desde el número del restaurante.</p></header>
     <section class="card demo-card ${A.demo ? 'on' : ''}">
-      <label class="switch-row"><div><b>Modo demostración</b><small class="muted">Para mostrar en vivo: la reseña llega al minuto de entregar el pedido y el mensaje de volver a los 3 minutos.</small></div><label class="switch"><input type="checkbox" id="demo" ${A.demo ? 'checked' : ''}><span></span></label></label>
+      <label class="switch-row"><div><b>Modo demostración</b><small class="muted">Para mostrar en vivo: usa estas demoras cortas en lugar de las reales (horas y días).</small></div><label class="switch"><input type="checkbox" id="demo" ${A.demo ? 'checked' : ''}><span></span></label></label>
+      <div class="row gap wrap"><label class="field grow"><span>Pedido de reseña (minutos)</span><input type="number" min="1" max="60" id="dRev" value="${A.demoReview || 2}"></label><label class="field grow"><span>Volvé al local (minutos)</span><input type="number" min="1" max="60" id="dBack" value="${A.demoComeback || 3}"></label></div>
     </section>
     <h2 class="sec">Pedidos y reservas</h2>
     <div class="flow">
@@ -849,7 +891,7 @@ VIEWS.seguimiento = async (el) => {
     $$('[data-day]', el).forEach((i) => (promos[i.dataset.day] = i.value.trim()));
     const body = {
       automations: {
-        demo: $('#demo', el).checked,
+        demo: $('#demo', el).checked, demoReview: Math.max(1, Number($('#dRev', el).value) || 2), demoComeback: Math.max(1, Number($('#dBack', el).value) || 3),
         review: { enabled: $('#en_review', el).checked, delayMinutes: Math.max(5, Number($('#revDelay', el).value) || 90), text: $('#t_review', el).value },
         comeback: { enabled: $('#en_comeback', el).checked, delayDays: Math.max(1, Number($('#cbDays', el).value) || 14), text: $('#t_comeback', el).value },
         reward: { enabled: $('#en_reward', el).checked, text: $('#t_reward', el).value },
@@ -884,11 +926,11 @@ function preview(text, s) {
   const L = s.loyalty;
   const day = new Date().getDay();
   const vars = {
-    nombre: 'Lucía', restaurante: s.restaurant.name, link_resena: s.restaurant.reviewUrl, link: location.origin + '/?m=ab12cd', carta: location.origin + '/?m=ab12cd',
-    link_opinion: location.origin + '/opinar/ab12cd', promo: s.promos[day] || s.promos.fallback, visitas: L.visits, faltan: 2, descuento: L.discount,
+    nombre: 'Lucía', restaurante: s.restaurant.name, link_resena: s.restaurant.reviewUrl, link: LOC + '/?m=ab12cd', carta: LOC + '/?m=ab12cd',
+    link_opinion: LOC + '/opinar/ab12cd', promo: s.promos[day] || s.promos.fallback, visitas: L.visits, faltan: 2, descuento: L.discount,
     progreso: `Te faltan 2 visitas para tu ${L.discount}% de descuento.`, pedido: 128, total: '$34.800',
-    detalle: `Lo tenés listo en unos ${s.ordering?.prepMinutes || 25} minutos.`, link_pedido: location.origin + '/pedido/128',
-    direccion: 'Av. Santa Fe 2450, 3° B', hora: '21:00', personas: '4 personas', link_cancelar: location.origin + '/reserva/ab12cd',
+    detalle: `Lo tenés listo en unos ${s.ordering?.prepMinutes || 25} minutos.`, link_pedido: LOC + '/pedido/128',
+    direccion: 'Av. Santa Fe 2450, 3° B', hora: '21:00', personas: '4 personas', link_cancelar: LOC + '/reserva/ab12cd',
   };
   return String(text || '').replace(/\{(\w+)\}/g, (m, k) => (vars[k] !== undefined ? vars[k] : m)).replace(/\n{2,}/g, '\n').trim();
 }
@@ -1064,6 +1106,7 @@ VIEWS.ajustes = async (el) => {
           <label class="field grow"><span>Costo de envío</span><input type="number" min="0" id="oFee" value="${o.deliveryFee}"></label>
           <label class="field grow"><span>Minutos de preparación</span><input type="number" min="5" id="oPrep" value="${o.prepMinutes}"></label>
         </div>
+        <label class="field"><span>Propinas que se ofrecen al pagar (%)</span><input id="oTips" value="${esc((o.tips || [10, 15, 20]).join(', '))}" placeholder="10, 15, 20"></label>
         <div class="row gap wrap">
           <label class="field grow"><span>Horario mediodía</span><input id="oLunch" value="${esc(o.lunch)}" placeholder="12:00-15:30"></label>
           <label class="field grow"><span>Horario noche</span><input id="oDinner" value="${esc(o.dinner)}" placeholder="20:00-23:30"></label>
@@ -1149,7 +1192,7 @@ VIEWS.ajustes = async (el) => {
         deliveryFee: Math.max(0, Number($('#oFee', el).value) || 0), prepMinutes: Math.max(5, Number($('#oPrep', el).value) || 25),
         lunch: $('#oLunch', el).value.trim(), dinner: $('#oDinner', el).value.trim(),
         closedDays: [...el.querySelectorAll('[data-closed]')].filter((i) => i.checked).map((i) => Number(i.dataset.closed)), onlyOpen: $('#oOnlyOpen', el).checked,
-        maxPeople: Math.max(1, Number($('#oMax', el).value) || 12), transferAlias: $('#oAlias', el).value.trim(),
+        maxPeople: Math.max(1, Number($('#oMax', el).value) || 12), tips: $('#oTips', el).value.split(/[,\s]+/).map(Number).filter((n) => n > 0 && n <= 50).slice(0, 4), transferAlias: $('#oAlias', el).value.trim(),
       },
       whatsapp: wa(),
       alerts: { contacts: readContacts() },

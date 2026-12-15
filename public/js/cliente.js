@@ -1,6 +1,10 @@
 import { $, $$, esc, money, api, toast, icon, openSheet, setBrand, store, fmtDay, fmtTime } from './lib.js';
 import { startI18n, setLang, getLang, setExtra } from './i18n.js';
 
+const RESERVED = ['mesa', 'pedido', 'opinar', 'reserva', 'panel'];
+const BASE = (() => { const f = location.pathname.split('/')[1]; return f && !RESERVED.includes(f) ? '/' + f : ''; })();
+const path = () => location.pathname.slice(BASE.length) || '/';
+
 // El carrito guardado se borra solo a las 3 horas.
 const CART_TTL = 3 * 3600 * 1000;
 function loadCart() {
@@ -45,7 +49,7 @@ async function boot() {
   window.addEventListener('popstate', route);
   route();
   watchStock();
-  if (/^\/(opinar|reserva)\//.test(location.pathname)) return;
+  if (/^\/(opinar|reserva)\//.test(path())) return;
   if (S.me) refreshMe();
   else askIdentity();
 }
@@ -97,7 +101,7 @@ function refreshMenu() {
 }
 
 function route() {
-  const p = location.pathname;
+  const p = path();
   const mesa = /^\/mesa\/(\d+)/.exec(p);
   const pedido = /^\/pedido\/(\d+)/.exec(p);
   const opinar = /^\/opinar\/([\w-]+)/.exec(p);
@@ -120,7 +124,7 @@ function route() {
 }
 
 function go(path) {
-  history.pushState({}, '', path);
+  history.pushState({}, '', (BASE && path === '/' ? BASE : BASE + path));
   route();
   window.scrollTo(0, 0);
 }
@@ -212,7 +216,7 @@ function askIdentity(editing = false) {
       updateGreeting();
       renderLoyalty();
       updateCartBar();
-      if (location.pathname.startsWith('/pedido/')) route();
+      if (path().startsWith('/pedido/')) route();
       if (!editing) toast(`Hola, ${me.name.split(' ')[0]}`);
     } catch (ex) {
       err.textContent = ex.message;
@@ -593,7 +597,8 @@ function totals() {
   const L = S.data.loyalty;
   const discount = L.enabled && S.me?.rewardAvailable ? Math.round(subtotal * L.discount / 100) : 0;
   const fee = S.type === 'delivery' ? S.data.ordering.deliveryFee || 0 : 0;
-  return { lines, subtotal, discount, fee, total: subtotal - discount + fee, count: lines.reduce((a, l) => a + l.it.qty, 0) };
+  const tip = Math.round(((subtotal - discount) * (S.tip || 0)) / 100);
+  return { lines, subtotal, discount, fee, tip, total: subtotal - discount + fee + tip, count: lines.reduce((a, l) => a + l.it.qty, 0) };
 }
 
 function updateCartBar() {
@@ -608,6 +613,23 @@ function updateCartBar() {
   document.body.classList.add('has-cart');
   bar.innerHTML = `<button class="btn primary block lg cart-btn"><span class="count">${t.count}</span><span>Ver pedido</span><span>${money(t.total)}</span></button>`;
   bar.firstElementChild.onclick = openCart;
+}
+
+// "Suele pedirse con…": hasta 2 platos que la gente suele sumar a lo que ya está en el carrito.
+function suggestHtml() {
+  const inCart = new Set(S.cart.map((it) => it.productId));
+  const ids = [];
+  for (const id of inCart) for (const x of (S.data.pairs || {})[id] || []) if (!inCart.has(x) && !ids.includes(x)) ids.push(x);
+  const list = ids.map((id) => S.data.products.find((p) => p.id === id)).filter(Boolean).slice(0, 2);
+  if (!list.length) return '';
+  return `<div class="suggest"><p class="label">Suele pedirse con</p>${list.map((p) => `<button class="sug" data-sug="${p.id}">${p.image ? `<img src="${esc(p.image)}" alt="">` : ''}<span><b>${esc(p.name)}</b><small>${money(p.price)}</small></span>${icon('plus', 18)}</button>`).join('')}</div>`;
+}
+
+// Propina opcional para el equipo; los porcentajes vienen de Ajustes.
+function tipsHtml() {
+  const o = (S.data.ordering.tips || []).map(Number);
+  if (!o.length) return '';
+  return `<p class="label">Propina para el equipo</p><div class="seg tips">${[0, ...o].map((p) => `<button type="button" data-tip="${p}" class="${(S.tip || 0) === p ? 'on' : ''}">${p ? p + '%' : 'Sin propina'}</button>`).join('')}</div>`;
 }
 
 function openCart() {
@@ -636,6 +658,7 @@ function openCart() {
             </div>
           </div>`).join('')}
       </div>
+      ${suggestHtml()}
       <button class="btn ghost block" data-close>${icon('plus', 18)} Agregar más</button>
 
       ${needType ? `
@@ -649,6 +672,7 @@ function openCart() {
         <div><span>Subtotal</span><span>${money(t.subtotal)}</span></div>
         ${t.discount ? `<div class="disc"><span>Descuento por visitas (${S.data.loyalty.discount}%)</span><span>- ${money(t.discount)}</span></div>` : ''}
         ${t.fee ? `<div><span>Envío</span><span>${money(t.fee)}</span></div>` : ''}
+        ${t.tip ? `<div><span>Propina (${S.tip}%)</span><span>${money(t.tip)}</span></div>` : ''}
         <div class="tot"><span>Total</span><span>${money(t.total)}</span></div>
       </div>
       <button class="btn primary block lg" id="goPay">Ir a pagar · ${money(t.total)}</button>
@@ -696,6 +720,7 @@ function openCart() {
       setTimeout(() => { if ($('.mode')) $$('.mode').forEach((m) => m.classList.toggle('on', m.dataset.type === S.type)); renderResSummary(); updateCartBar(); openCart(); }, 230);
     }
   });
+  el.addEventListener('click', (e) => { const b = e.target.closest('[data-sug]'); if (!b) return; s.close(); setTimeout(() => openProduct(Number(b.dataset.sug)), 230); });
   $('#cNotes', el).oninput = (e) => (S.notes = e.target.value);
   $('#goPay', el).onclick = () => {
     if (!S.me) { s.close(); return askIdentity(); }
@@ -732,6 +757,7 @@ function openPay() {
             <span class="opt-mark"></span>
           </label>`).join('')}
       </div>
+      ${tipsHtml()}
       <div id="payExtra"></div>
       <button class="btn primary block lg" id="doPay">Pagar ${money(t.total)}</button>
       <p class="demo-note">Modo demostración: no se realiza ningún cobro real.</p>
@@ -750,8 +776,11 @@ function openPay() {
       ex.innerHTML = `<div class="alias"><small class="muted">Alias</small><b>${esc(alias)}</b><button class="btn ghost sm" id="cpAlias">${icon('copy', 16)} Copiar</button></div>`;
       $('#cpAlias', ex).onclick = () => { navigator.clipboard?.writeText(alias); toast('Alias copiado'); };
     } else ex.innerHTML = '';
-    $('#doPay', el).textContent = S.pay === 'transferencia' ? 'Ya transferí' : `Pagar ${money(t.total)}`;
+    const t2 = totals();
+    $('.pay-total', el).textContent = money(t2.total);
+    $('#doPay', el).textContent = S.pay === 'transferencia' ? 'Ya transferí' : `Pagar ${money(t2.total)}`;
   };
+  el.addEventListener('click', (e) => { const b = e.target.closest('[data-tip]'); if (!b) return; S.tip = Number(b.dataset.tip); $$('[data-tip]', el).forEach((x) => x.classList.toggle('on', x === b)); paint(); });
   el.addEventListener('change', (e) => { if (e.target.name === 'pm') { S.pay = e.target.value; paint(); } });
   $('#doPay', el).onclick = async () => {
     const btn = $('#doPay', el);
@@ -762,7 +791,7 @@ function openPay() {
     el.appendChild(overlay);
     try {
       const body = {
-        token: S.me.token, type: S.type, table: S.table, address: S.address, notes: S.notes, paymentMethod: S.pay, via: viaCode(),
+        token: S.me.token, type: S.type, table: S.table, address: S.address, notes: S.notes, paymentMethod: S.pay, tip: S.tip || 0, via: viaCode(),
         reservation: S.type === 'reserva' ? S.reservation : undefined,
         items: S.cart.map((it) => ({ productId: it.productId, qty: it.qty, options: it.options, note: it.note })),
       };
@@ -770,6 +799,7 @@ function openPay() {
       S.cart = [];
       saveCart();
       S.notes = '';
+      S.tip = 0;
       if (S.type === 'reserva') { store.del('mx_res'); S.reservation = null; }
       s.close();
       store.set('mx_lastOrder', res.id);
@@ -808,7 +838,7 @@ async function renderTracking(id, again = false) {
     if ($('#bk')) $('#bk').onclick = backToMenu;
     return;
   }
-  if (!location.pathname.startsWith('/pedido/' + id)) return;
+  if (!path().startsWith('/pedido/' + id)) return;
   const steps = STEPS[o.type];
   const idx = steps.map((s) => s[0]);
   let cur = ORDER.indexOf(o.status);

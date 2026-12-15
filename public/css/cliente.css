@@ -225,3 +225,11 @@ body.has-cart .menu { padding-bottom: 110px; }
 .stars button svg { fill: currentColor; }
 .stars:not(.done) button:active { transform: scale(.9); }
 .res-when { font-size: 17px; font-weight: 600; margin: 0 0 10px; }
+
+/* Propina y sugerencias */
+.seg.tips { margin-bottom: 14px; }
+.suggest { margin: 6px 0 10px; }
+.sug { display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px; margin-top: 6px; border: 1px solid var(--line, #e6e0d6); border-radius: 14px; background: transparent; text-align: left; cursor: pointer; font: inherit; color: inherit; }
+.sug img { width: 44px; height: 44px; border-radius: 10px; object-fit: cover; }
+.sug span { flex: 1; display: grid; }
+.sug small { opacity: .7; }

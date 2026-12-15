@@ -45,8 +45,9 @@ const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS reviews (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER, message_id INTEGER, stars INTEGER NOT NULL, comment TEXT DEFAULT '', google_at TEXT, demo INTEGER DEFAULT 0, created_at TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS idx_messages_code ON messages(code)`,
   `CREATE INDEX IF NOT EXISTS idx_orders_via ON orders(via_message)`,
+  `ALTER TABLE orders ADD COLUMN tip INTEGER DEFAULT 0`,
 ];
-const SCHEMA_VERSION = '2';
+const SCHEMA_VERSION = '3';
 
 async function migrate(env) {
   const v = await env.DB.prepare(`SELECT value FROM settings WHERE key='schema_v'`).first();
@@ -63,7 +64,23 @@ async function migrate(env) {
     for (const k of ['confirm', 'ready', 'reminder', 'birthday']) if (!cur[k]) cur[k] = SEED_SETTINGS.automations[k];
     await setSetting(env, 'automations', cur);
   }
+  // PIN del equipo de la demo: 0000.
+  const pins = await env.DB.prepare(`SELECT value FROM settings WHERE key='pins'`).first();
+  if (pins) { const p = JSON.parse(pins.value); if (String(p.mozo) === '1111') { p.mozo = '0000'; await setSetting(env, 'pins', p); } }
   await setSetting(env, 'schema_v', SCHEMA_VERSION);
+}
+
+// "Suele pedirse con…": los platos que más aparecen juntos en los últimos pedidos.
+async function pairsOf(env, prods) {
+  const ok = new Set(prods.map((p) => p.id));
+  const rows = (await env.DB.prepare(`SELECT items FROM orders WHERE status != 'cancelado' ORDER BY id DESC LIMIT 400`).all()).results;
+  const n = {};
+  for (const r of rows) {
+    let ids;
+    try { ids = [...new Set(JSON.parse(r.items).map((i) => i.productId))].filter((id) => ok.has(id)); } catch { continue; }
+    for (const a of ids) for (const b of ids) if (a !== b) { n[a] = n[a] || {}; n[a][b] = (n[a][b] || 0) + 1; }
+  }
+  return Object.fromEntries(Object.entries(n).map(([a, m]) => [a, Object.entries(m).filter(([, c]) => c >= 2).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([b]) => Number(b))]));
 }
 
 // Completa traducciones, ejemplos de aclaración y fotos; suma los platos nuevos de la carta de ejemplo.
@@ -121,6 +138,7 @@ async function getSettings(env, keys) {
     if (s[k] === undefined) s[k] = v;
     else if (typeof v === 'object' && !Array.isArray(v)) s[k] = { ...v, ...s[k] };
   }
+  if (s.origin) s.origin = `${s.origin}/${s.restaurant?.slug || 'dontito'}`;
   if (keys) return Object.fromEntries(keys.map((k) => [k, s[k]]));
   return s;
 }
@@ -303,7 +321,20 @@ async function messageVars(env, s, customer, msg = {}) {
 }
 
 // Mensaje al cliente. El texto se arma al enviarse si body queda vacío.
+// Los mensajes con más de una hora de demora no salen de noche (22 a 10 h, hora de Argentina): pasan a las 10.
+function notAtNight(sendAt) {
+  const t = Date.parse(sendAt);
+  if (!(t - Date.now() > 3600000)) return sendAt;
+  const local = new Date(t - 3 * 3600000);
+  const h = local.getUTCHours();
+  if (h >= 10 && h < 22) return sendAt;
+  if (h >= 22) local.setUTCDate(local.getUTCDate() + 1);
+  local.setUTCHours(10, 0, 0, 0);
+  return new Date(local.getTime() + 3 * 3600000).toISOString();
+}
+
 async function scheduleMessage(env, customer, kind, sendAt, body = '', extra = {}) {
+  sendAt = notAtNight(sendAt);
   const code = extra.code || newCode();
   const r = await env.DB.prepare(`INSERT INTO messages (customer_id, phone, kind, body, send_at, status, created_at, code, to_name, ref_id, demo) VALUES (?, ?, ?, ?, ?, 'programado', ?, ?, ?, ?, ?)`)
     .bind(customer?.id || null, customer?.phone || extra.phone, kind, body, sendAt, nowIso(), code, extra.toName || customer?.name || '', extra.refId || null, extra.demo ? 1 : 0).run();
@@ -334,14 +365,14 @@ async function scheduleAfterVisit(env, customerId) {
     const recent = await env.DB.prepare(`SELECT id FROM messages WHERE customer_id=? AND kind='resena' AND status='enviado' AND sent_at > ?`)
       .bind(c.id, new Date(Date.now() - 30 * 86400000).toISOString()).first();
     if (!recent) {
-      const at = addMinutes(demo ? 1 : Number(A.review.delayMinutes) || 90);
+      const at = notAtNight(addMinutes(demo ? Number(A.demoReview) || 2 : Number(A.review.delayMinutes) || 120));
       const pending = await env.DB.prepare(`SELECT id FROM messages WHERE customer_id=? AND kind='resena' AND status='programado'`).bind(c.id).first();
       if (pending) await env.DB.prepare(`UPDATE messages SET send_at=? WHERE id=?`).bind(at, pending.id).run();
       else await scheduleMessage(env, c, 'resena', at);
     }
   }
   if (A.comeback.enabled) {
-    const at = addMinutes(demo ? 3 : (Number(A.comeback.delayDays) || 14) * 1440);
+    const at = notAtNight(addMinutes(demo ? Number(A.demoComeback) || 3 : (Number(A.comeback.delayDays) || 14) * 1440));
     const pending = await env.DB.prepare(`SELECT id FROM messages WHERE customer_id=? AND kind='vuelta' AND status='programado'`).bind(c.id).first();
     if (pending) await env.DB.prepare(`UPDATE messages SET send_at=?, created_at=? WHERE id=?`).bind(at, nowIso(), pending.id).run();
     else await scheduleMessage(env, c, 'vuelta', at);
@@ -628,7 +659,10 @@ async function createOrder(env, body) {
   const { items, subtotal } = priceItems(body.items, products);
   const discount = s.loyalty.enabled && c.reward_available ? Math.round(subtotal * (Number(s.loyalty.discount) || 0) / 100) : 0;
   const fee = type === 'delivery' ? Number(s.ordering.deliveryFee) || 0 : 0;
-  const total = subtotal - discount + fee;
+  const tips = (s.ordering.tips || []).map(Number);
+  const tipPct = tips.includes(Number(body.tip)) ? Number(body.tip) : 0;
+  const tip = Math.round(((subtotal - discount) * tipPct) / 100);
+  const total = subtotal - discount + fee + tip;
   const method = ['mercadopago', 'tarjeta', 'transferencia'].includes(body.paymentMethod) ? body.paymentMethod : 'mercadopago';
   const ts = nowIso();
   let reservationId = null;
@@ -639,6 +673,7 @@ async function createOrder(env, body) {
     .bind(c.id, type, table, reservationId, address, JSON.stringify(items), subtotal, discount, fee, total, method, type === 'reserva' ? 'programado' : 'nuevo', String(body.notes || '').slice(0, 300), ts, ts).run();
   const orderId = res.meta.last_row_id;
   const via = await whichMessage(env, c, body.via);
+  if (tip) await env.DB.prepare(`UPDATE orders SET tip=? WHERE id=?`).bind(tip, orderId).run();
   if (via) await env.DB.prepare(`UPDATE orders SET via_message=?, via_kind=? WHERE id=?`).bind(via.id, via.kind, orderId).run();
   if (reservationId) await env.DB.prepare(`UPDATE reservations SET order_id=? WHERE id=?`).bind(orderId, reservationId).run();
   if (discount) await env.DB.prepare(`UPDATE customers SET reward_available=0, rewards_used=rewards_used+1 WHERE id=?`).bind(c.id).run();
@@ -740,6 +775,7 @@ async function publicRoutes(req, env, url, parts, ctx) {
     const promo = s.promos[weekday(localDate(tz))] || '';
     const tables = await env.DB.prepare(`SELECT COUNT(*) AS n FROM mesas WHERE active=1`).first();
     return json({
+      pairs: await pairsOf(env, prods),
       tablesCount: tables.n,
       open: s.ordering.onlyOpen === false ? { now: true } : openState(s.ordering, tz),
       restaurant: s.restaurant,
@@ -1134,7 +1170,7 @@ async function adminRoutes(req, env, url, parts, ctx) {
 
   if (what === 'customers' && method === 'GET') {
     const q = `%${(url.searchParams.get('q') || '').trim()}%`;
-    const rows = (await env.DB.prepare(`SELECT id, name, phone, visits, total_spent, last_visit_date, reward_available, rewards_used, marketing, created_at, sample FROM customers WHERE name LIKE ? OR phone LIKE ? ORDER BY COALESCE(last_visit_date, '') DESC, id DESC LIMIT 500`).bind(q, q).all()).results;
+    const rows = (await env.DB.prepare(`SELECT id, name, phone, visits, total_spent, last_visit_date, reward_available, rewards_used, marketing, created_at, sample, birthday FROM customers WHERE name LIKE ? OR phone LIKE ? ORDER BY COALESCE(last_visit_date, '') DESC, id DESC LIMIT 500`).bind(q, q).all()).results;
     return json(rows);
   }
 
@@ -1307,7 +1343,12 @@ async function adminRoutes(req, env, url, parts, ctx) {
     const all30 = await q(`SELECT COALESCE(SUM(total),0) AS total FROM orders WHERE created_at >= ? AND status != 'cancelado'`, since30);
     const waAll = await q(`SELECT COUNT(DISTINCT customer_id) AS clientes FROM orders WHERE via_message IS NOT NULL AND created_at >= ? AND status != 'cancelado'`, since30);
     const sample = await q(`SELECT COUNT(*) AS n FROM customers WHERE sample=?`, 1);
-    return json({ today: todayS, week: weekS, customers, messages: msgs, byType, perDay, topItems, sample: sample.n, whatsapp: { byKind: wa, clientes: waAll.clientes || 0, total30: all30.total } });
+    const monthStart = zonedStart(today.slice(0, 8) + '01', tz);
+    const monthS = await q(`SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS total, COALESCE(SUM(tip),0) AS tips FROM orders WHERE created_at >= ? AND status != 'cancelado'`, monthStart);
+    const hrs = (await env.DB.prepare(`SELECT created_at FROM orders WHERE created_at >= ? AND status != 'cancelado'`).bind(since30).all()).results;
+    const peak = {};
+    for (const o of hrs) { const h = Number(new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', hourCycle: 'h23' }).format(new Date(o.created_at))); peak[h] = (peak[h] || 0) + 1; }
+    return json({ month: monthS, peak, today: todayS, week: weekS, customers, messages: msgs, byType, perDay, topItems, sample: sample.n, whatsapp: { byKind: wa, clientes: waAll.clientes || 0, total30: all30.total } });
   }
 
   return fail('No encontrado', 404);
