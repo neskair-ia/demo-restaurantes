@@ -1,1 +1,1 @@
-2026-12-14 · Publicación automática desde GitHub funcionando.
+2026-12-15 · Prueba de publicación automática: si ves esta frase, GitHub y Cloudflare están conectados.
