@@ -200,3 +200,28 @@ body.has-cart .menu { padding-bottom: 110px; }
 .mini-row { display: flex; align-items: center; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line); text-decoration: none; font-size: 14px; }
 .mini-row span:first-of-type { flex: 1; }
 .mini-row a { color: var(--brand); font-weight: 600; text-decoration: none; }
+
+/* Idioma, pie y foco */
+.hero-actions { display: flex; gap: 8px; align-items: center; }
+.lang { display: inline-flex; height: 38px; padding: 3px; border-radius: 999px; background: rgba(255,255,255,.92); font-size: 12px; font-weight: 700; letter-spacing: .04em; }
+.lang span { display: grid; place-items: center; min-width: 34px; border-radius: 999px; color: var(--muted); }
+.lang span.on { background: var(--ink); color: #fff; }
+.product:focus:not(:focus-visible), .mode:focus:not(:focus-visible) { outline: none; }
+.made-by { text-align: center; font-size: 11px; color: var(--muted); opacity: .7; padding: 4px 0 18px; margin: 0; letter-spacing: .02em; }
+.bday-row { display: grid; grid-template-columns: 1fr 1.6fr; gap: 8px; }
+.bday-row select { height: 48px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--surface); padding: 0 12px; font: inherit; }
+
+/* Calificación y reserva desde WhatsApp */
+.opinion { max-width: 440px; margin: 0 auto; padding: 48px 22px 24px; text-align: center; min-height: 100vh; display: flex; flex-direction: column; gap: 10px; }
+.opinion h1 { font-family: var(--serif, 'Fraunces', serif); font-size: 28px; line-height: 1.15; margin: 4px 0 0; }
+.opinion h2 { font-size: 20px; margin: 18px 0 0; }
+.opinion .btn { margin-top: 8px; }
+.opinion .field { text-align: left; margin-top: 14px; }
+.opinion .made-by { margin-top: auto; padding-top: 30px; }
+.op-brand { font-weight: 700; color: var(--brand); text-transform: uppercase; letter-spacing: .08em; font-size: 12px; margin: 0 0 6px; }
+.stars { display: flex; justify-content: center; gap: 6px; margin: 14px 0 6px; }
+.stars button { color: var(--line-2); padding: 4px; transition: transform .1s ease, color .15s; }
+.stars button.on { color: #E8A317; }
+.stars button svg { fill: currentColor; }
+.stars:not(.done) button:active { transform: scale(.9); }
+.res-when { font-size: 17px; font-weight: 600; margin: 0 0 10px; }

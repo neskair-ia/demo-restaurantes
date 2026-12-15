@@ -1,4 +1,4 @@
-import { SEED_CATEGORIES, SEED_PRODUCTS, SEED_SETTINGS, SEED_TABLES } from './seed.js';
+import { SEED_CATEGORIES, SEED_PRODUCTS, SEED_SETTINGS, SEED_TABLES, SAMPLE_PREFIX } from './seed.js';
 
 /* ---------- Base de datos ---------- */
 
@@ -26,10 +26,70 @@ function ensureDb(env) {
   return ready;
 }
 
+// Columnas agregadas después de la primera versión. Cada una se intenta una sola vez.
+const MIGRATIONS = [
+  `ALTER TABLE products ADD COLUMN sold_out INTEGER DEFAULT 0`,
+  `ALTER TABLE products ADD COLUMN hint TEXT DEFAULT ''`,
+  `ALTER TABLE products ADD COLUMN name_en TEXT DEFAULT ''`,
+  `ALTER TABLE products ADD COLUMN desc_en TEXT DEFAULT ''`,
+  `ALTER TABLE customers ADD COLUMN birthday TEXT DEFAULT ''`,
+  `ALTER TABLE customers ADD COLUMN sample INTEGER DEFAULT 0`,
+  `ALTER TABLE orders ADD COLUMN via_message INTEGER`,
+  `ALTER TABLE orders ADD COLUMN via_kind TEXT DEFAULT ''`,
+  `ALTER TABLE messages ADD COLUMN code TEXT`,
+  `ALTER TABLE messages ADD COLUMN opened_at TEXT`,
+  `ALTER TABLE messages ADD COLUMN to_name TEXT DEFAULT ''`,
+  `ALTER TABLE messages ADD COLUMN ref_id INTEGER`,
+  `ALTER TABLE messages ADD COLUMN demo INTEGER DEFAULT 0`,
+  `ALTER TABLE reservations ADD COLUMN code TEXT`,
+  `CREATE TABLE IF NOT EXISTS reviews (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER, message_id INTEGER, stars INTEGER NOT NULL, comment TEXT DEFAULT '', google_at TEXT, demo INTEGER DEFAULT 0, created_at TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS idx_messages_code ON messages(code)`,
+  `CREATE INDEX IF NOT EXISTS idx_orders_via ON orders(via_message)`,
+];
+const SCHEMA_VERSION = '2';
+
+async function migrate(env) {
+  const v = await env.DB.prepare(`SELECT value FROM settings WHERE key='schema_v'`).first();
+  if (v?.value === SCHEMA_VERSION) return;
+  for (const sql of MIGRATIONS) {
+    try { await env.DB.prepare(sql).run(); } catch { /* ya existe */ }
+  }
+  await syncSeedProducts(env);
+  // El pedido de reseña ahora pasa por la calificación con estrellas.
+  const a = await env.DB.prepare(`SELECT value FROM settings WHERE key='automations'`).first();
+  if (a) {
+    const cur = JSON.parse(a.value);
+    if (cur.review && /link_resena/.test(cur.review.text || '')) cur.review.text = SEED_SETTINGS.automations.review.text;
+    for (const k of ['confirm', 'ready', 'reminder', 'birthday']) if (!cur[k]) cur[k] = SEED_SETTINGS.automations[k];
+    await setSetting(env, 'automations', cur);
+  }
+  await setSetting(env, 'schema_v', SCHEMA_VERSION);
+}
+
+// Completa traducciones, ejemplos de aclaración y fotos; suma los platos nuevos de la carta de ejemplo.
+async function syncSeedProducts(env) {
+  const cats = (await env.DB.prepare(`SELECT id, name FROM categories`).all()).results;
+  const catId = Object.fromEntries(cats.map((c) => [c.name, c.id]));
+  const existing = (await env.DB.prepare(`SELECT id, name, image FROM products`).all()).results;
+  const byName = new Map(existing.map((p) => [p.name, p]));
+  const stmts = [];
+  SEED_PRODUCTS.forEach(([cat, name, desc, price, img, opts, tag, extra = {}], i) => {
+    const p = byName.get(name);
+    if (p) {
+      stmts.push(env.DB.prepare(`UPDATE products SET hint=?, name_en=?, desc_en=?, image=CASE WHEN image='' THEN ? ELSE image END WHERE id=?`)
+        .bind(extra.hint || '', extra.en || '', extra.descEn || '', img, p.id));
+    } else if (catId[cat]) {
+      stmts.push(env.DB.prepare(`INSERT INTO products (category_id, name, description, price, image, options, sort, tag, hint, name_en, desc_en) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(catId[cat], name, desc, price, img, JSON.stringify(opts), i, tag || '', extra.hint || '', extra.en || '', extra.descEn || ''));
+    }
+  });
+  if (stmts.length) await env.DB.batch(stmts);
+}
+
 async function init(env) {
   await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
   const seeded = await env.DB.prepare(`SELECT value FROM settings WHERE key='seeded'`).first();
-  if (seeded) return;
+  if (seeded) return migrate(env);
   const stmts = [];
   for (const [k, v] of Object.entries(SEED_SETTINGS)) stmts.push(env.DB.prepare(`INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)`).bind(k, JSON.stringify(v)));
   SEED_CATEGORIES.forEach((c, i) => stmts.push(env.DB.prepare(`INSERT INTO categories (name, sort) VALUES (?, ?)`).bind(c, i)));
@@ -42,6 +102,7 @@ async function init(env) {
   for (let n = 1; n <= SEED_TABLES; n++) ps.push(env.DB.prepare(`INSERT OR IGNORE INTO mesas (number) VALUES (?)`).bind(n));
   ps.push(env.DB.prepare(`INSERT OR REPLACE INTO settings (key, value) VALUES ('seeded', '1')`));
   await env.DB.batch(ps);
+  await migrate(env);
 }
 
 /* ---------- Utilidades ---------- */
@@ -146,6 +207,8 @@ function chatwootConv(wa) {
 }
 
 async function sendWhatsApp(wa, phone, text) {
+  // Última barrera: los números de muestra nunca reciben WhatsApp.
+  if (String(phone || '').startsWith(SAMPLE_PREFIX)) throw new Error('Cliente de muestra: nunca recibe mensajes');
   if (wa.mode === 'chatwoot') {
     if (!chatwootReady(wa)) throw new Error('Chatwoot sin configurar');
     const r = await fetch(`${chatwootConv(wa)}/messages`, {
@@ -192,16 +255,29 @@ async function whatsappState(wa) {
 }
 
 function renderTemplate(text, vars) {
-  return String(text || '').replace(/\{(\w+)\}/g, (m, k) => (vars[k] !== undefined ? vars[k] : m)).replace(/\n{2,}/g, '\n').trim();
+  return String(text || '').replace(/\{(\w+)\}/g, (m, k) => (vars[k] !== undefined ? vars[k] : m)).replace(/\n{3,}/g, '\n\n').replace(/[ \t]+\n/g, '\n').trim();
 }
 
-async function messageVars(env, s, customer) {
+const isSample = (phone) => String(phone || '').startsWith(SAMPLE_PREFIX);
+const newCode = () => randomToken().slice(0, 12);
+const moneyAr = (n) => '$' + Math.round(Number(n) || 0).toLocaleString('es-AR');
+const firstName = (n) => String(n || '').trim().split(' ')[0];
+const panelUrl = (s, view = 'resumen') => `${s.origin || ''}/panel#${view}`;
+const peopleTxt = (n) => `${n} ${Number(n) === 1 ? 'persona' : 'personas'}`;
+
+function dayTxt(dateStr) {
+  const d = new Date(dateStr + 'T12:00:00Z');
+  return new Intl.DateTimeFormat('es-AR', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long' }).format(d);
+}
+
+async function messageVars(env, s, customer, msg = {}) {
   const tz = s.restaurant.timezone;
   const promos = s.promos || {};
   const today = promos[weekday(localDate(tz))] || promos.fallback || '';
   const L = s.loyalty;
   const per = Math.max(1, Number(L.visits) || 5);
-  const done = customer.visits % per;
+  const visits = Number(customer.visits) || 0;
+  const done = visits % per;
   const faltan = per - done;
   let progreso = '';
   if (L.enabled) {
@@ -209,22 +285,42 @@ async function messageVars(env, s, customer) {
       ? `Tu próxima visita tiene ${L.discount}% de descuento.`
       : `Te ${faltan === 1 ? 'falta 1 visita' : `faltan ${faltan} visitas`} para tu ${L.discount}% de descuento.`;
   }
+  const origin = s.origin || '';
+  const carta = msg.code ? `${origin}/?m=${msg.code}` : origin;
   return {
-    nombre: (customer.name || '').split(' ')[0],
+    nombre: firstName(customer.name),
     restaurante: s.restaurant.name,
     link_resena: s.restaurant.reviewUrl,
-    link: s.origin || '',
+    link_opinion: msg.code ? `${origin}/opinar/${msg.code}` : origin,
+    link: carta,
+    carta,
     promo: today,
-    visitas: customer.visits,
+    visitas: visits,
     faltan,
     descuento: L.discount,
     progreso,
   };
 }
 
-async function scheduleMessage(env, customer, kind, sendAt, body = '') {
-  await env.DB.prepare(`INSERT INTO messages (customer_id, phone, kind, body, send_at, status, created_at) VALUES (?, ?, ?, ?, ?, 'programado', ?)`)
-    .bind(customer.id, customer.phone, kind, body, sendAt, nowIso()).run();
+// Mensaje al cliente. El texto se arma al enviarse si body queda vacío.
+async function scheduleMessage(env, customer, kind, sendAt, body = '', extra = {}) {
+  const code = extra.code || newCode();
+  const r = await env.DB.prepare(`INSERT INTO messages (customer_id, phone, kind, body, send_at, status, created_at, code, to_name, ref_id, demo) VALUES (?, ?, ?, ?, ?, 'programado', ?, ?, ?, ?, ?)`)
+    .bind(customer?.id || null, customer?.phone || extra.phone, kind, body, sendAt, nowIso(), code, extra.toName || customer?.name || '', extra.refId || null, extra.demo ? 1 : 0).run();
+  return { id: r.meta.last_row_id, code };
+}
+
+// Personas que reciben los avisos del dueño. En modo de pruebas con Chatwoot va todo a una sola conversación.
+function ownerContacts(s) {
+  const list = (s.alerts?.contacts || []).filter((c) => c && normPhone(c.phone)).map((c) => ({ name: String(c.name || '').trim() || 'Dueño', phone: normPhone(c.phone) }));
+  if (s.whatsapp.mode === 'chatwoot') return [list[0] || { name: 'Dueño', phone: 'chatwoot' }];
+  return list;
+}
+
+async function notifyOwners(env, s, kind, body, sendAt = nowIso()) {
+  const list = ownerContacts(s);
+  for (const c of list) await scheduleMessage(env, null, kind, sendAt, body, { phone: c.phone, toName: c.name });
+  return list.length;
 }
 
 // Al entregar un pedido: reseña y vuelta. Evita duplicados reprogramando el pendiente.
@@ -252,36 +348,203 @@ async function scheduleAfterVisit(env, customerId) {
   }
 }
 
+/* Textos con datos de un pedido o una reserva */
+
+function orderDetail(s, o, r) {
+  if (o.type === 'retiro') return `Lo tenés listo en unos ${s.ordering.prepMinutes} minutos en ${s.restaurant.address || s.restaurant.name}.`;
+  if (o.type === 'delivery') return `Lo llevamos a ${o.address}.`;
+  if (o.type === 'mesa') return `Te lo llevamos a la mesa ${o.table_number}.`;
+  if (o.type === 'reserva' && r) return `Te esperamos el ${dayTxt(r.date)} a las ${r.time}, mesa para ${peopleTxt(r.people)}. Llegás y comés: ya está pago.\nSi al final no podés venir, liberá la mesa acá: ${s.origin || ''}/reserva/${r.code}`;
+  return '';
+}
+
+function orderVars(s, c, o, r) {
+  return {
+    nombre: firstName(c.name), restaurante: s.restaurant.name, pedido: o.id, total: moneyAr(o.total),
+    detalle: orderDetail(s, o, r), link_pedido: `${s.origin || ''}/pedido/${o.id}`, direccion: o.address || '',
+  };
+}
+
+function reservationVars(s, c, r) {
+  return {
+    nombre: firstName(c.name), restaurante: s.restaurant.name, hora: r.time, personas: peopleTxt(r.people),
+    fecha: dayTxt(r.date), link_cancelar: `${s.origin || ''}/reserva/${r.code}`,
+  };
+}
+
+async function sendOrderConfirmation(env, orderId) {
+  const s = await getSettings(env);
+  if (!s.automations.confirm?.enabled) return;
+  const o = await env.DB.prepare(`SELECT * FROM orders WHERE id=?`).bind(orderId).first();
+  const c = o && await env.DB.prepare(`SELECT * FROM customers WHERE id=?`).bind(o.customer_id).first();
+  if (!c) return;
+  const r = o.reservation_id ? await env.DB.prepare(`SELECT * FROM reservations WHERE id=?`).bind(o.reservation_id).first() : null;
+  await scheduleMessage(env, c, 'confirmado', nowIso(), renderTemplate(s.automations.confirm.text, orderVars(s, c, o, r)), { refId: o.id });
+  await processQueue(env, true);
+}
+
+async function sendOrderReady(env, o) {
+  const s = await getSettings(env);
+  if (!s.automations.ready?.enabled || !['retiro', 'delivery'].includes(o.type)) return;
+  const c = await env.DB.prepare(`SELECT * FROM customers WHERE id=?`).bind(o.customer_id).first();
+  if (!c) return;
+  const tpl = o.type === 'delivery' ? s.automations.ready.textDelivery : s.automations.ready.text;
+  await scheduleMessage(env, c, 'listo', nowIso(), renderTemplate(tpl, orderVars(s, c, o, null)), { refId: o.id });
+  await processQueue(env, true);
+}
+
+// Confirmación (si no hay pedido previo) y recordatorio el mismo día de la reserva.
+async function afterReservation(env, s, c, rid, withOrder) {
+  const r = await env.DB.prepare(`SELECT * FROM reservations WHERE id=?`).bind(rid).first();
+  if (!r) return;
+  if (!withOrder && s.automations.confirm?.enabled) {
+    const v = reservationVars(s, c, r);
+    const body = `Hola ${v.nombre}, tu reserva en ${v.restaurante} quedó confirmada: ${v.fecha} a las ${v.hora}, mesa para ${v.personas}.\nSi al final no podés venir, liberá la mesa acá: ${v.link_cancelar}`;
+    await scheduleMessage(env, c, 'reserva', nowIso(), body, { refId: r.id });
+  }
+  if (s.automations.reminder?.enabled) {
+    const tz = s.restaurant.timezone;
+    const dayStart = new Date(zonedStart(r.date, tz)).getTime();
+    const [hh, mm] = r.time.split(':').map(Number);
+    const resAt = dayStart + (hh * 60 + mm) * 60000;
+    let at = s.automations.demo ? Date.now() + 2 * 60000 : Math.max(dayStart + 10 * 3600000, Date.now() + 60000);
+    if (s.automations.demo || at < resAt - 45 * 60000) await scheduleMessage(env, c, 'recordatorio', new Date(at).toISOString(), '', { refId: r.id });
+  }
+  await processQueue(env, true);
+}
+
+/* Informes para el dueño */
+
+async function periodStats(env, from, to) {
+  const q = (sql, ...b) => env.DB.prepare(sql).bind(...b).first();
+  const sales = await q(`SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS total, COUNT(DISTINCT customer_id) AS clientes FROM orders WHERE created_at >= ? AND created_at < ? AND status != 'cancelado'`, from, to);
+  const nuevos = await q(`SELECT COUNT(*) AS n FROM customers WHERE created_at >= ? AND created_at < ?`, from, to);
+  const wa = await q(`SELECT COUNT(DISTINCT customer_id) AS clientes, COUNT(*) AS n, COALESCE(SUM(total),0) AS total FROM orders WHERE via_message IS NOT NULL AND created_at >= ? AND created_at < ? AND status != 'cancelado'`, from, to);
+  const rev = await q(`SELECT COUNT(*) AS n, AVG(stars) AS avg, SUM(CASE WHEN stars <= 3 THEN 1 ELSE 0 END) AS quejas FROM reviews WHERE demo=0 AND created_at >= ? AND created_at < ?`, from, to);
+  const res = await q(`SELECT COUNT(*) AS n FROM reservations WHERE created_at >= ? AND created_at < ? AND status != 'cancelada'`, from, to);
+  const rows = (await env.DB.prepare(`SELECT items FROM orders WHERE created_at >= ? AND created_at < ? AND status != 'cancelado'`).bind(from, to).all()).results;
+  const count = {};
+  for (const o of rows) for (const it of JSON.parse(o.items)) count[it.name] = (count[it.name] || 0) + it.qty;
+  const top = Object.entries(count).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([n]) => n);
+  return { sales, nuevos: nuevos.n, wa, rev, reservas: res.n, top };
+}
+
+const pct = (a, b) => (b ? Math.round(((a - b) / b) * 100) : null);
+
+async function reportText(env, s, kind) {
+  const tz = s.restaurant.timezone;
+  const today = localDate(tz);
+  let fromDay, toDay, title, prevFrom;
+  if (kind === 'mensual') {
+    const [y, m] = today.split('-').map(Number);
+    const py = m === 1 ? y - 1 : y, pm = m === 1 ? 12 : m - 1;
+    fromDay = `${py}-${String(pm).padStart(2, '0')}-01`;
+    toDay = `${y}-${String(m).padStart(2, '0')}-01`;
+    const qy = pm === 1 ? py - 1 : py, qm = pm === 1 ? 12 : pm - 1;
+    prevFrom = `${qy}-${String(qm).padStart(2, '0')}-01`;
+    const mes = new Intl.DateTimeFormat('es-AR', { timeZone: 'UTC', month: 'long' }).format(new Date(fromDay + 'T12:00:00Z'));
+    title = `Resumen de ${mes} en ${s.restaurant.name}`;
+  } else {
+    toDay = addDays(today, -((weekday(today) + 6) % 7));
+    fromDay = addDays(toDay, -7);
+    prevFrom = addDays(fromDay, -7);
+    const f = (d) => `${Number(d.slice(8))}/${Number(d.slice(5, 7))}`;
+    title = `Informe semanal de ${s.restaurant.name} (${f(fromDay)} al ${f(addDays(toDay, -1))})`;
+  }
+  const from = zonedStart(fromDay, tz), to = zonedStart(toDay, tz), pFrom = zonedStart(prevFrom, tz);
+  const st = await periodStats(env, from, to);
+  const prev = await periodStats(env, pFrom, from);
+  const ch = pct(st.sales.total, prev.sales.total);
+  const avg = st.sales.n ? st.sales.total / st.sales.n : 0;
+  const lines = [
+    title,
+    '',
+    `Ventas: ${moneyAr(st.sales.total)} en ${st.sales.n} pedidos${ch !== null ? ` (${ch >= 0 ? '+' : ''}${ch}% contra el período anterior)` : ''}. Ticket promedio: ${moneyAr(avg)}.`,
+    `Clientes atendidos: ${st.sales.clientes} (${st.nuevos} nuevos). Reservas: ${st.reservas}.`,
+    `Volvieron por WhatsApp: ${st.wa.clientes} clientes, ${st.wa.n} pedidos, ${moneyAr(st.wa.total)}.`,
+    st.rev.n ? `Opiniones: ${st.rev.n}, promedio ${(st.rev.avg || 0).toFixed(1).replace('.', ',')} de 5. Quejas: ${st.rev.quejas || 0}.` : 'Opiniones: todavía ninguna en este período.',
+    st.top.length ? `Lo más pedido: ${st.top.join(', ')}.` : '',
+    '',
+    `Mirá todo completo acá: ${panelUrl(s, 'resumen')}`,
+  ];
+  return lines.filter((l, i) => l !== '' || (i > 0 && lines[i - 1] !== '')).join('\n');
+}
+
+// Tareas del día: cumpleaños, informe de los lunes y resumen del mes.
+async function dailyJobs(env) {
+  const s = await getSettings(env);
+  const tz = s.restaurant.timezone;
+  const today = localDate(tz);
+  const min = localMinutes(tz);
+  const jobs = s.jobs && typeof s.jobs === 'object' ? { ...s.jobs } : {};
+  let changed = false;
+  if (min >= 600 && jobs.birthday !== today) {
+    jobs.birthday = today; changed = true;
+    if (s.automations.birthday?.enabled) {
+      const md = today.slice(5);
+      const cs = (await env.DB.prepare(`SELECT * FROM customers WHERE birthday=? AND marketing=1 AND sample=0`).bind(md).all()).results;
+      for (const c of cs) {
+        const sent = await env.DB.prepare(`SELECT id FROM messages WHERE customer_id=? AND kind='cumple' AND created_at > ?`).bind(c.id, new Date(Date.now() - 300 * 86400000).toISOString()).first();
+        if (!sent) await scheduleMessage(env, c, 'cumple', nowIso());
+      }
+    }
+  }
+  if (weekday(today) === 1 && min >= 540 && jobs.weekly !== today) {
+    jobs.weekly = today; changed = true;
+    await notifyOwners(env, s, 'informe', await reportText(env, s, 'semanal'));
+  }
+  if (today.endsWith('-01') && min >= 545 && jobs.monthly !== today) {
+    jobs.monthly = today; changed = true;
+    await notifyOwners(env, s, 'informe', await reportText(env, s, 'mensual'));
+  }
+  if (changed) await setSetting(env, 'jobs', jobs);
+}
+
 let lastQueueRun = 0;
 async function processQueue(env, force = false) {
   if (!force && Date.now() - lastQueueRun < 15000) return;
   lastQueueRun = Date.now();
-  const due = (await env.DB.prepare(`SELECT * FROM messages WHERE status='programado' AND send_at <= ? ORDER BY send_at LIMIT 20`).bind(nowIso()).all()).results;
-  if (!due.length) return;
-  const s = await getSettings(env);
-  for (const m of due) {
-    // Marca para que otro proceso no lo mande dos veces.
-    const lock = await env.DB.prepare(`UPDATE messages SET status='enviando' WHERE id=? AND status='programado'`).bind(m.id).run();
-    if (!lock.meta.changes) continue;
-    try {
-      const c = m.customer_id ? await env.DB.prepare(`SELECT * FROM customers WHERE id=?`).bind(m.customer_id).first() : null;
-      let body = m.body;
-      if (!body && c) {
-        if (m.kind === 'vuelta') {
-          const back = await env.DB.prepare(`SELECT id FROM orders WHERE customer_id=? AND created_at > ? AND status != 'cancelado'`).bind(c.id, m.created_at).first();
-          if (back) { await env.DB.prepare(`UPDATE messages SET status='omitido', error='Volvió antes' WHERE id=?`).bind(m.id).run(); continue; }
-        }
-        const tpl = { resena: s.automations.review.text, vuelta: s.automations.comeback.text, fidelidad: s.automations.reward.text }[m.kind] || '';
-        body = renderTemplate(tpl, await messageVars(env, s, c));
-      }
-      if (!body) throw new Error('Mensaje vacío');
-      await sendWhatsApp(s.whatsapp, m.phone, body);
-      await env.DB.prepare(`UPDATE messages SET status='enviado', body=?, sent_at=?, error='' WHERE id=?`).bind(body, nowIso(), m.id).run();
-    } catch (e) {
-      await env.DB.prepare(`UPDATE messages SET status='error', error=? WHERE id=?`).bind(String(e.message || e).slice(0, 300), m.id).run();
-    }
+  let s = null;
+  for (let round = 0; round < 10; round++) {
+    const due = (await env.DB.prepare(`SELECT * FROM messages WHERE status='programado' AND send_at <= ? ORDER BY send_at LIMIT 25`).bind(nowIso()).all()).results;
+    if (!due.length) return;
+    s = s || await getSettings(env);
+    await Promise.all(due.map((m) => sendOne(env, s, m)));
   }
 }
+
+async function sendOne(env, s, m) {
+  // Marca para que otro proceso no lo mande dos veces.
+  const lock = await env.DB.prepare(`UPDATE messages SET status='enviando' WHERE id=? AND status='programado'`).bind(m.id).run();
+  if (!lock.meta.changes) return;
+  const skip = (why) => env.DB.prepare(`UPDATE messages SET status='omitido', error=? WHERE id=?`).bind(why, m.id).run();
+  try {
+    if (isSample(m.phone)) return await skip('Cliente de muestra: nunca recibe mensajes');
+    const c = m.customer_id ? await env.DB.prepare(`SELECT * FROM customers WHERE id=?`).bind(m.customer_id).first() : null;
+    if (c?.sample) return await skip('Cliente de muestra: nunca recibe mensajes');
+    let body = m.body;
+    if (!body && c) {
+      if (m.kind === 'vuelta') {
+        const back = await env.DB.prepare(`SELECT id FROM orders WHERE customer_id=? AND created_at > ? AND status != 'cancelado'`).bind(c.id, m.created_at).first();
+        if (back) return await skip('Volvió antes');
+      }
+      if (m.kind === 'recordatorio') {
+        const r = await env.DB.prepare(`SELECT * FROM reservations WHERE id=?`).bind(m.ref_id).first();
+        if (!r || r.status !== 'confirmada') return await skip('La reserva ya no está activa');
+        body = renderTemplate(s.automations.reminder.text, reservationVars(s, c, r));
+      } else {
+        const tpl = { resena: s.automations.review.text, vuelta: s.automations.comeback.text, fidelidad: s.automations.reward.text, cumple: s.automations.birthday?.text }[m.kind] || '';
+        body = renderTemplate(tpl, await messageVars(env, s, c, m));
+      }
+    }
+    if (!body) throw new Error('Mensaje vacío');
+    await sendWhatsApp(s.whatsapp, m.phone, body);
+    await env.DB.prepare(`UPDATE messages SET status='enviado', body=?, sent_at=?, error='' WHERE id=?`).bind(body, nowIso(), m.id).run();
+  } catch (e) {
+    await env.DB.prepare(`UPDATE messages SET status='error', error=? WHERE id=?`).bind(String(e.message || e).slice(0, 300), m.id).run();
+  }
+}
+
 
 /* ---------- Pedidos ---------- */
 
@@ -293,6 +556,7 @@ function priceItems(rawItems, products) {
   for (const it of rawItems) {
     const p = byId.get(Number(it.productId));
     if (!p || !p.active) throw new Error('Un producto ya no está disponible');
+    if (p.sold_out) throw new Error(`${p.name} se agotó. Sacalo del pedido para seguir.`);
     const qty = Math.min(50, Math.max(1, Math.floor(Number(it.qty) || 1)));
     const groups = JSON.parse(p.options || '[]');
     const chosen = [];
@@ -319,7 +583,7 @@ async function customerByToken(env, token) {
 }
 
 const publicCustomer = (c, s) => c && ({
-  id: c.id, name: c.name, phone: c.phone, token: c.token, visits: c.visits, rewardAvailable: !!c.reward_available,
+  id: c.id, name: c.name, phone: c.phone, token: c.token, visits: c.visits, rewardAvailable: !!c.reward_available, birthday: c.birthday || '',
   loyalty: s?.loyalty,
 });
 
@@ -374,11 +638,26 @@ async function createOrder(env, body) {
   const res = await env.DB.prepare(`INSERT INTO orders (customer_id, type, table_number, reservation_id, address, items, subtotal, discount, delivery_fee, total, payment_method, payment_status, status, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'aprobado', ?, ?, ?, ?)`)
     .bind(c.id, type, table, reservationId, address, JSON.stringify(items), subtotal, discount, fee, total, method, type === 'reserva' ? 'programado' : 'nuevo', String(body.notes || '').slice(0, 300), ts, ts).run();
   const orderId = res.meta.last_row_id;
+  const via = await whichMessage(env, c, body.via);
+  if (via) await env.DB.prepare(`UPDATE orders SET via_message=?, via_kind=? WHERE id=?`).bind(via.id, via.kind, orderId).run();
   if (reservationId) await env.DB.prepare(`UPDATE reservations SET order_id=? WHERE id=?`).bind(orderId, reservationId).run();
   if (discount) await env.DB.prepare(`UPDATE customers SET reward_available=0, rewards_used=rewards_used+1 WHERE id=?`).bind(c.id).run();
   const fresh = await env.DB.prepare(`SELECT * FROM customers WHERE id=?`).bind(c.id).first();
   await registerVisit(env, s, fresh, total);
+  if (reservationId) await afterReservation(env, s, fresh, reservationId, true);
   return orderId;
+}
+
+// Seguro: entró por el link del mensaje. Probable: recibió un seguimiento en los últimos 14 días.
+const FOLLOW_UPS = ['vuelta', 'cumple', 'fidelidad', 'campana', 'resena'];
+async function whichMessage(env, c, code) {
+  const since = new Date(Date.now() - 14 * 86400000).toISOString();
+  if (code) {
+    const m = await env.DB.prepare(`SELECT id, customer_id FROM messages WHERE code=? AND status='enviado' AND sent_at > ?`).bind(String(code), since).first();
+    if (m) return { id: m.id, kind: 'seguro' };
+  }
+  const m = await env.DB.prepare(`SELECT id FROM messages WHERE customer_id=? AND status='enviado' AND sent_at > ? AND kind IN ('${FOLLOW_UPS.join("','")}') ORDER BY sent_at DESC LIMIT 1`).bind(c.id, since).first();
+  return m ? { id: m.id, kind: 'probable' } : null;
 }
 
 async function createReservation(env, s, c, r) {
@@ -390,8 +669,8 @@ async function createReservation(env, s, c, r) {
   if (date < localDate(s.restaurant.timezone)) throw new Error('La fecha ya pasó');
   if (!slotsFor(s.ordering, date, s.restaurant.timezone).includes(time)) throw new Error('Ese horario no está disponible');
   if (!(people >= 1 && people <= (Number(s.ordering.maxPeople) || 12))) throw new Error('Cantidad de personas inválida');
-  const res = await env.DB.prepare(`INSERT INTO reservations (customer_id, date, time, people, notes, status, created_at) VALUES (?, ?, ?, ?, ?, 'confirmada', ?)`)
-    .bind(c.id, date, time, people, String(r?.notes || '').slice(0, 200), nowIso()).run();
+  const res = await env.DB.prepare(`INSERT INTO reservations (customer_id, date, time, people, notes, status, created_at, code) VALUES (?, ?, ?, ?, ?, 'confirmada', ?, ?)`)
+    .bind(c.id, date, time, people, String(r?.notes || '').slice(0, 200), nowIso(), newCode()).run();
   return res.meta.last_row_id;
 }
 
@@ -399,16 +678,64 @@ function shapeOrder(o) {
   return { ...o, items: JSON.parse(o.items || '[]') };
 }
 
+async function sendComplaint(env, m, stars, comment) {
+  const s = await getSettings(env);
+  const c = m.customer_id ? await env.DB.prepare(`SELECT * FROM customers WHERE id=?`).bind(m.customer_id).first() : null;
+  const name = c?.name || m.to_name || 'Un cliente';
+  const body = `Queja de ${name}: ${stars} de 5 estrellas.\n${comment ? `"${comment}"` : 'No dejó comentario.'}${c ? `\nWhatsApp del cliente: +${c.phone}` : ''}\nMirá todas las opiniones acá: ${panelUrl(s, 'opiniones')}`;
+  await notifyOwners(env, s, 'queja', body, addMinutes(2));
+}
+
+// Ejemplos para "Mostrar en vivo", armados con los datos reales del panel.
+async function demoMessage(env, s, kind, name) {
+  const code = newCode();
+  const A = s.automations;
+  const fake = { name, visits: 3, reward_available: 0 };
+  const lastOrder = (type) => env.DB.prepare(`SELECT * FROM orders WHERE status != 'cancelado'${type ? ' AND type=?' : ''} ORDER BY id DESC LIMIT 1`).bind(...(type ? [type] : [])).first();
+  const sampleOrder = (type) => ({ id: 128, type, total: 34800, address: 'Av. Santa Fe 2450, 3° B', table_number: 4 });
+  if (kind === 'confirmado') {
+    const o = (await lastOrder('retiro')) || sampleOrder('retiro');
+    return { code, body: renderTemplate(A.confirm.text, { ...orderVars(s, fake, { ...o, type: 'retiro' }, null), link_pedido: `${s.origin || ''}/?m=${code}` }) };
+  }
+  if (kind === 'listo') {
+    const o = (await lastOrder('retiro')) || sampleOrder('retiro');
+    return { code, body: renderTemplate(A.ready.text, orderVars(s, fake, o, null)) };
+  }
+  if (kind === 'reserva') {
+    let r = await env.DB.prepare(`SELECT * FROM reservations WHERE status='confirmada' AND date >= ? AND code IS NOT NULL ORDER BY date, time LIMIT 1`).bind(localDate(s.restaurant.timezone)).first();
+    if (!r) r = { date: localDate(s.restaurant.timezone), time: '21:00', people: 4, code: 'ejemplo' };
+    return { code, body: renderTemplate(A.reminder.text, reservationVars(s, fake, { ...r, date: localDate(s.restaurant.timezone) })) };
+  }
+  if (kind === 'resena') return { code, body: renderTemplate(A.review.text, await messageVars(env, s, fake, { code })) };
+  if (kind === 'vuelta') return { code, body: renderTemplate(A.comeback.text, await messageVars(env, s, fake, { code })) };
+  if (kind === 'fidelidad') {
+    const per = Math.max(1, Number(s.loyalty.visits) || 5);
+    return { code, body: renderTemplate(A.reward.text, await messageVars(env, s, { ...fake, visits: per, reward_available: 1 }, { code })) };
+  }
+  if (kind === 'cumple') return { code, body: renderTemplate(A.birthday.text, await messageVars(env, s, fake, { code })) };
+  if (kind === 'queja') {
+    const r = await env.DB.prepare(`SELECT r.*, c.name, c.phone FROM reviews r LEFT JOIN customers c ON c.id=r.customer_id WHERE r.stars <= 3 AND r.comment != '' ORDER BY r.created_at DESC LIMIT 1`).first();
+    const who = r?.name || 'Martín Gómez';
+    const body = `Queja de ${who}: ${r?.stars || 2} de 5 estrellas.
+"${r?.comment || 'La milanesa llegó fría y tardaron mucho en traer la cuenta.'}"
+Mirá todas las opiniones acá: ${panelUrl(s, 'opiniones')}`;
+    return { code, body };
+  }
+  if (kind === 'semanal') return { code, body: await reportText(env, s, 'semanal') };
+  if (kind === 'mensual') return { code, body: await reportText(env, s, 'mensual') };
+  throw new Error('Mensaje desconocido');
+}
+
 /* ---------- Rutas públicas ---------- */
 
 async function publicRoutes(req, env, url, parts, ctx) {
-  const [, , , what, id] = parts; // /api/public/<what>/<id>
+  const [, , , what, id, action] = parts; // /api/public/<what>/<id>/<action>
   const method = req.method;
 
   if (what === 'menu' && method === 'GET') {
     const s = await getSettings(env);
     const cats = (await env.DB.prepare(`SELECT id, name FROM categories WHERE active=1 ORDER BY sort, id`).all()).results;
-    const prods = (await env.DB.prepare(`SELECT id, category_id, name, description, price, image, options, tag FROM products WHERE active=1 ORDER BY sort, id`).all()).results;
+    const prods = (await env.DB.prepare(`SELECT id, category_id, name, description, price, image, options, tag, hint, name_en, desc_en FROM products WHERE active=1 AND sold_out=0 ORDER BY sort, id`).all()).results;
     const tz = s.restaurant.timezone;
     const promo = s.promos[weekday(localDate(tz))] || '';
     const tables = await env.DB.prepare(`SELECT COUNT(*) AS n FROM mesas WHERE active=1`).first();
@@ -431,13 +758,14 @@ async function publicRoutes(req, env, url, parts, ctx) {
     if (name.length < 2) return fail('Escribí tu nombre');
     if (!phone) return fail('Revisá el número de WhatsApp');
     const marketing = b.marketing === false ? 0 : 1;
+    const birthday = /^\d{2}-\d{2}$/.test(String(b.birthday || '')) ? String(b.birthday) : '';
     let c = await env.DB.prepare(`SELECT * FROM customers WHERE phone=?`).bind(phone).first();
     if (c) {
-      await env.DB.prepare(`UPDATE customers SET name=?, marketing=? WHERE id=?`).bind(name, marketing, c.id).run();
-      c = { ...c, name, marketing };
+      await env.DB.prepare(`UPDATE customers SET name=?, marketing=?, birthday=CASE WHEN ?='' THEN birthday ELSE ? END WHERE id=?`).bind(name, marketing, birthday, birthday, c.id).run();
+      c = { ...c, name, marketing, birthday: birthday || c.birthday };
     } else {
       const token = randomToken();
-      const r = await env.DB.prepare(`INSERT INTO customers (name, phone, token, marketing, created_at) VALUES (?, ?, ?, ?, ?)`).bind(name, phone, token, marketing, nowIso()).run();
+      const r = await env.DB.prepare(`INSERT INTO customers (name, phone, token, marketing, created_at, birthday, sample) VALUES (?, ?, ?, ?, ?, ?, ?)`).bind(name, phone, token, marketing, nowIso(), birthday, isSample(phone) ? 1 : 0).run();
       c = await env.DB.prepare(`SELECT * FROM customers WHERE id=?`).bind(r.meta.last_row_id).first();
     }
     const s = await getSettings(env, ['loyalty']);
@@ -463,6 +791,7 @@ async function publicRoutes(req, env, url, parts, ctx) {
     const b = await readBody(req);
     try {
       const orderId = await createOrder(env, b);
+      ctx.waitUntil(sendOrderConfirmation(env, orderId).catch(() => {}));
       return json({ id: orderId });
     } catch (e) {
       return fail(e.message);
@@ -484,6 +813,7 @@ async function publicRoutes(req, env, url, parts, ctx) {
     try {
       const s = await getSettings(env);
       const rid = await createReservation(env, s, c, b.reservation);
+      ctx.waitUntil(afterReservation(env, s, c, rid, false).catch(() => {}));
       return json({ id: rid });
     } catch (e) {
       return fail(e.message);
@@ -504,6 +834,63 @@ async function publicRoutes(req, env, url, parts, ctx) {
     }
     const r = await env.DB.prepare(`INSERT INTO calls (table_number, reason, customer_id, status, created_at) VALUES (?, ?, ?, 'pendiente', ?)`).bind(table, reason, c?.id || null, nowIso()).run();
     return json({ id: r.meta.last_row_id });
+  }
+
+  // Platos disponibles ahora: la carta los consulta cada pocos segundos.
+  if (what === 'stock' && method === 'GET') {
+    const rows = (await env.DB.prepare(`SELECT id FROM products WHERE active=1 AND sold_out=0`).all()).results;
+    return json({ ids: rows.map((r) => r.id) });
+  }
+
+  // El cliente entró desde el link de un mensaje.
+  if (what === 'open' && method === 'POST') {
+    const b = await readBody(req);
+    await env.DB.prepare(`UPDATE messages SET opened_at=? WHERE code=? AND opened_at IS NULL`).bind(nowIso(), String(b.code || '')).run();
+    return json({ ok: true });
+  }
+
+  // Calificación después de la visita.
+  if (what === 'op' && id) {
+    const m = await env.DB.prepare(`SELECT m.*, c.name AS cname FROM messages m LEFT JOIN customers c ON c.id=m.customer_id WHERE m.code=? AND m.kind='resena'`).bind(String(id)).first();
+    if (!m) return fail('Este link ya no es válido', 404);
+    const s = await getSettings(env, ['restaurant']);
+    const prev = await env.DB.prepare(`SELECT id, stars FROM reviews WHERE message_id=?`).bind(m.id).first();
+    if (method === 'GET') {
+      if (!m.opened_at) await env.DB.prepare(`UPDATE messages SET opened_at=? WHERE id=?`).bind(nowIso(), m.id).run();
+      return json({ name: firstName(m.cname || m.to_name), restaurant: s.restaurant.name, color: s.restaurant.color, stars: prev?.stars || 0, google: prev && prev.stars >= 4 ? s.restaurant.reviewUrl : null });
+    }
+    if (method === 'POST' && action === 'google') {
+      await env.DB.prepare(`UPDATE reviews SET google_at=COALESCE(google_at, ?) WHERE message_id=?`).bind(nowIso(), m.id).run();
+      return json({ url: s.restaurant.reviewUrl });
+    }
+    if (method === 'POST') {
+      const b = await readBody(req);
+      const stars = Math.round(Number(b.stars));
+      if (!(stars >= 1 && stars <= 5)) return fail('Elegí de 1 a 5 estrellas');
+      if (prev) return json({ google: prev.stars >= 4 ? s.restaurant.reviewUrl : null });
+      const comment = String(b.comment || '').trim().slice(0, 600);
+      await env.DB.prepare(`INSERT INTO reviews (customer_id, message_id, stars, comment, demo, created_at) VALUES (?, ?, ?, ?, ?, ?)`).bind(m.customer_id, m.id, stars, comment, m.demo ? 1 : 0, nowIso()).run();
+      if (stars <= 3) ctx.waitUntil(sendComplaint(env, m, stars, comment).catch(() => {}));
+      return json({ google: stars >= 4 ? s.restaurant.reviewUrl : null });
+    }
+  }
+
+  // Reserva desde el link del WhatsApp: ver y liberar la mesa.
+  if (what === 'res' && id) {
+    const r = await env.DB.prepare(`SELECT r.*, c.name AS cname, c.phone AS cphone FROM reservations r LEFT JOIN customers c ON c.id=r.customer_id WHERE r.code=?`).bind(String(id)).first();
+    if (!r) return fail('No encontramos esa reserva', 404);
+    const s = await getSettings(env);
+    if (method === 'GET') return json({ date: r.date, time: r.time, people: r.people, status: r.status, name: firstName(r.cname), restaurant: s.restaurant.name, paid: !!r.order_id });
+    if (method === 'POST' && action === 'cancel') {
+      if (r.status !== 'confirmada') return json({ status: r.status });
+      await env.DB.prepare(`UPDATE reservations SET status='cancelada' WHERE id=?`).bind(r.id).run();
+      if (r.order_id) await env.DB.prepare(`UPDATE orders SET status='cancelado', updated_at=? WHERE id=? AND status='programado'`).bind(nowIso(), r.order_id).run();
+      await env.DB.prepare(`UPDATE messages SET status='cancelado' WHERE kind='recordatorio' AND ref_id=? AND status='programado'`).bind(r.id).run();
+      const body = `${r.cname || 'Un cliente'} canceló su reserva del ${dayTxt(r.date)} a las ${r.time}, mesa para ${peopleTxt(r.people)}. La mesa quedó libre.${r.order_id ? ' Tenía el pedido pago: el pago de prueba queda anulado.' : ''}\nWhatsApp del cliente: +${r.cphone}\nMirá todo completo acá: ${panelUrl(s, 'reservas')}`;
+      await notifyOwners(env, s, 'cancelacion', body);
+      ctx.waitUntil(processQueue(env, true).catch(() => {}));
+      return json({ status: 'cancelada' });
+    }
   }
 
   if (what === 'call' && method === 'GET' && id) {
@@ -563,6 +950,7 @@ async function staffRoutes(req, env, url, parts, ctx) {
     const o = await env.DB.prepare(`SELECT * FROM orders WHERE id=?`).bind(Number(id)).first();
     if (!o) return fail('No encontrado', 404);
     await env.DB.prepare(`UPDATE orders SET status=?, updated_at=? WHERE id=?`).bind(status, nowIso(), o.id).run();
+    if (status === 'listo' && o.status !== 'listo' && o.customer_id) ctx.waitUntil(sendOrderReady(env, o).catch(() => {}));
     if (status === 'entregado' && o.status !== 'entregado' && o.customer_id) ctx.waitUntil(scheduleAfterVisit(env, o.customer_id));
     if (status === 'entregado' && o.reservation_id) await env.DB.prepare(`UPDATE reservations SET status='finalizada' WHERE id=?`).bind(o.reservation_id).run();
     if (status === 'cancelado' && o.reservation_id) await env.DB.prepare(`UPDATE reservations SET status='cancelada' WHERE id=?`).bind(o.reservation_id).run();
@@ -595,6 +983,18 @@ async function staffRoutes(req, env, url, parts, ctx) {
     return json({ ok: true });
   }
 
+  if (what === 'stock') {
+    if (method === 'GET') {
+      const rows = (await env.DB.prepare(`SELECT p.id, p.name, p.image, p.sold_out, c.name AS category FROM products p LEFT JOIN categories c ON c.id=p.category_id WHERE p.active=1 ORDER BY c.sort, p.sort, p.id`).all()).results;
+      return json(rows);
+    }
+    if (method === 'PUT' && id) {
+      const b = await readBody(req);
+      await env.DB.prepare(`UPDATE products SET sold_out=? WHERE id=?`).bind(b.sold_out ? 1 : 0, Number(id)).run();
+      return json({ ok: true });
+    }
+  }
+
   if (!admin) return fail('Solo para el dueño', 403);
   return adminRoutes(req, env, url, parts, ctx);
 }
@@ -613,12 +1013,26 @@ async function adminRoutes(req, env, url, parts, ctx) {
     if (method === 'PUT') {
       const b = await readBody(req);
       const cur = await getSettings(env);
-      const allowed = ['restaurant', 'ordering', 'loyalty', 'automations', 'promos', 'whatsapp', 'pins'];
+      const allowed = ['restaurant', 'ordering', 'loyalty', 'automations', 'promos', 'whatsapp', 'pins', 'alerts'];
       for (const k of allowed) {
         if (b[k] === undefined) continue;
         let v = b[k];
         if (k === 'whatsapp' && (!v.apikey || v.apikey === '••••••••')) v = { ...v, apikey: cur.whatsapp.apikey };
         if (k === 'whatsapp' && (!v.cwToken || v.cwToken === '••••••••')) v = { ...v, cwToken: cur.whatsapp.cwToken };
+        if (k === 'alerts') {
+          const list = Array.isArray(v.contacts) ? v.contacts : [];
+          if (list.length > 10) return fail('Hasta 10 personas para los avisos');
+          const contacts = [];
+          for (const c of list) {
+            const name = String(c.name || '').trim().slice(0, 40);
+            const phone = normPhone(c.phone);
+            if (!name && !c.phone) continue;
+            if (!name || !phone) return fail('Revisá los avisos: cada persona necesita nombre y un WhatsApp válido');
+            if (isSample(phone)) return fail('Ese número es de muestra y nunca recibe mensajes');
+            contacts.push({ name, phone });
+          }
+          v = { contacts };
+        }
         if (k === 'pins') {
           const mozo = String(v.mozo || '').trim(); const ad = String(v.admin || '').trim();
           if (!/^\d{4,8}$/.test(mozo) || !/^\d{4,8}$/.test(ad) || mozo === ad) return fail('Los PIN deben tener de 4 a 8 números y ser distintos');
@@ -669,13 +1083,13 @@ async function adminRoutes(req, env, url, parts, ctx) {
       for (const gr of options) {
         if (!gr.id || !gr.name || !['single', 'multi'].includes(gr.type) || !Array.isArray(gr.options) || !gr.options.length) throw new Error('Revisá las opciones: cada grupo necesita nombre y al menos una opción');
       }
-      return [Number(b.category_id), name, String(b.description || ''), price, String(b.image || ''), b.active === false ? 0 : 1, JSON.stringify(options), String(b.tag || '')];
+      return [Number(b.category_id), name, String(b.description || ''), price, String(b.image || ''), b.active === false ? 0 : 1, JSON.stringify(options), String(b.tag || ''), String(b.hint || '').slice(0, 120)];
     };
     try {
       if (method === 'POST') {
         const v = clean();
         const max = await env.DB.prepare(`SELECT COALESCE(MAX(sort),0)+1 AS n FROM products`).first();
-        await env.DB.prepare(`INSERT INTO products (category_id, name, description, price, image, active, options, tag, sort) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(...v, max.n).run();
+        await env.DB.prepare(`INSERT INTO products (category_id, name, description, price, image, active, options, tag, hint, sort) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(...v, max.n).run();
         return json({ ok: true });
       }
       if (method === 'PUT' && id) {
@@ -684,7 +1098,7 @@ async function adminRoutes(req, env, url, parts, ctx) {
           return json({ ok: true });
         }
         const v = clean();
-        await env.DB.prepare(`UPDATE products SET category_id=?, name=?, description=?, price=?, image=?, active=?, options=?, tag=? WHERE id=?`).bind(...v, Number(id)).run();
+        await env.DB.prepare(`UPDATE products SET category_id=?, name=?, description=?, price=?, image=?, active=?, options=?, tag=?, hint=? WHERE id=?`).bind(...v, Number(id)).run();
         return json({ ok: true });
       }
       if (method === 'DELETE' && id) {
@@ -720,7 +1134,7 @@ async function adminRoutes(req, env, url, parts, ctx) {
 
   if (what === 'customers' && method === 'GET') {
     const q = `%${(url.searchParams.get('q') || '').trim()}%`;
-    const rows = (await env.DB.prepare(`SELECT id, name, phone, visits, total_spent, last_visit_date, reward_available, rewards_used, marketing, created_at FROM customers WHERE name LIKE ? OR phone LIKE ? ORDER BY COALESCE(last_visit_date, '') DESC, id DESC LIMIT 500`).bind(q, q).all()).results;
+    const rows = (await env.DB.prepare(`SELECT id, name, phone, visits, total_spent, last_visit_date, reward_available, rewards_used, marketing, created_at, sample FROM customers WHERE name LIKE ? OR phone LIKE ? ORDER BY COALESCE(last_visit_date, '') DESC, id DESC LIMIT 500`).bind(q, q).all()).results;
     return json(rows);
   }
 
@@ -744,7 +1158,7 @@ async function adminRoutes(req, env, url, parts, ctx) {
 
   if (what === 'messages') {
     if (method === 'GET' && !id) {
-      const rows = (await env.DB.prepare(`SELECT m.*, c.name AS customer_name FROM messages m LEFT JOIN customers c ON c.id=m.customer_id ORDER BY CASE WHEN m.status IN ('programado','enviando') THEN 0 ELSE 1 END, CASE WHEN m.status IN ('programado','enviando') THEN m.send_at END ASC, COALESCE(m.sent_at, m.send_at) DESC LIMIT 300`).all()).results;
+      const rows = (await env.DB.prepare(`SELECT m.*, COALESCE(c.name, NULLIF(m.to_name, '')) AS customer_name, c.sample AS sample, (SELECT COALESCE(SUM(total),0) FROM orders WHERE via_message=m.id AND via_kind='seguro' AND status != 'cancelado') AS back_sure, (SELECT COALESCE(SUM(total),0) FROM orders WHERE via_message=m.id AND via_kind='probable' AND status != 'cancelado') AS back_maybe FROM messages m LEFT JOIN customers c ON c.id=m.customer_id ORDER BY CASE WHEN m.status IN ('programado','enviando') THEN 0 ELSE 1 END, CASE WHEN m.status IN ('programado','enviando') THEN m.send_at END ASC, COALESCE(m.sent_at, m.send_at) DESC LIMIT 300`).all()).results;
       return json(rows);
     }
     if (method === 'POST' && id && action === 'now') {
@@ -759,28 +1173,84 @@ async function adminRoutes(req, env, url, parts, ctx) {
     }
   }
 
+  if (what === 'campaign' && method === 'GET') {
+    const s = await getSettings(env, ['alerts']);
+    const sample = await env.DB.prepare(`SELECT COUNT(*) AS n FROM customers WHERE sample=1`).first();
+    const real = (await env.DB.prepare(`SELECT id, name, phone, visits, marketing FROM customers WHERE sample=0 ORDER BY name LIMIT 1000`).all()).results;
+    return json({ sample: sample.n, customers: real, contacts: s.alerts?.contacts || [] });
+  }
+
   if (what === 'campaign' && method === 'POST') {
     const b = await readBody(req);
     const text = String(b.text || '').trim();
     if (text.length < 5) return fail('Escribí el mensaje');
-    const seg = String(b.segment || 'todos');
-    let where = 'marketing=1';
-    if (seg === 'frecuentes') where += ' AND visits >= 3';
-    if (seg === 'inactivos') where += ` AND (last_visit_date IS NULL OR last_visit_date < '${new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10)}')`;
-    if (seg === 'premio') where += ' AND reward_available=1';
-    const cs = (await env.DB.prepare(`SELECT * FROM customers WHERE ${where} LIMIT 1000`).all()).results;
     const s = await getSettings(env);
+    const people = [];
+    if (b.mode === 'personas') {
+      const ids = (Array.isArray(b.customerIds) ? b.customerIds : []).map(Number).filter(Boolean).slice(0, 1000);
+      for (let k = 0; k < ids.length; k += 90) {
+        const part = ids.slice(k, k + 90);
+        const rows = (await env.DB.prepare(`SELECT * FROM customers WHERE sample=0 AND id IN (${part.map(() => '?').join(',')})`).bind(...part).all()).results;
+        people.push(...rows);
+      }
+      for (const x of Array.isArray(b.others) ? b.others.slice(0, 50) : []) {
+        const phone = normPhone(x.phone);
+        if (!phone || isSample(phone)) continue;
+        people.push({ id: null, name: String(x.name || '').trim() || 'Cliente', phone, visits: 0, reward_available: 0 });
+      }
+    } else {
+      const seg = String(b.segment || 'todos');
+      let where = 'marketing=1 AND sample=0';
+      if (seg === 'frecuentes') where += ' AND visits >= 3';
+      if (seg === 'inactivos') where += ` AND (last_visit_date IS NULL OR last_visit_date < '${new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10)}')`;
+      if (seg === 'premio') where += ' AND reward_available=1';
+      if (seg === 'nuevos') where += ' AND visits <= 1';
+      people.push(...(await env.DB.prepare(`SELECT * FROM customers WHERE ${where} LIMIT 1000`).all()).results);
+    }
+    const seen = new Set();
+    const list = people.filter((p) => !isSample(p.phone) && !seen.has(p.phone) && seen.add(p.phone));
     const stmts = [];
-    let i = 0;
-    for (const c of cs) {
-      const body = renderTemplate(text, await messageVars(env, s, c));
-      // Espaciado entre mensajes para no saturar el número.
-      stmts.push(env.DB.prepare(`INSERT INTO messages (customer_id, phone, kind, body, send_at, status, created_at) VALUES (?, ?, 'campana', ?, ?, 'programado', ?)`)
-        .bind(c.id, c.phone, body, new Date(Date.now() + i++ * 8000).toISOString(), nowIso()));
+    const ts = nowIso();
+    for (const c of list) {
+      const code = newCode();
+      const body = renderTemplate(text, await messageVars(env, s, c, { code }));
+      stmts.push(env.DB.prepare(`INSERT INTO messages (customer_id, phone, kind, body, send_at, status, created_at, code, to_name) VALUES (?, ?, 'campana', ?, ?, 'programado', ?, ?, ?)`)
+        .bind(c.id, c.phone, body, ts, ts, code, c.name || ''));
     }
     for (let k = 0; k < stmts.length; k += 50) await env.DB.batch(stmts.slice(k, k + 50));
-    ctx.waitUntil(processQueue(env, true));
-    return json({ count: cs.length });
+    await processQueue(env, true);
+    const sent = list.length ? (await env.DB.prepare(`SELECT COUNT(*) AS n FROM messages WHERE kind='campana' AND created_at=? AND status='enviado'`).bind(ts).first()).n : 0;
+    return json({ count: list.length, sent });
+  }
+
+  // Mostrar en vivo: manda al instante un ejemplo real de cada mensaje.
+  if (what === 'demo' && method === 'POST') {
+    const b = await readBody(req);
+    const s = await getSettings(env);
+    let phone = normPhone(b.phone);
+    if (!phone && s.whatsapp.mode === 'chatwoot') phone = 'chatwoot';
+    if (!phone) return fail('Elegí a qué celular mandarlo');
+    if (isSample(phone)) return fail('Ese número es de muestra y nunca recibe mensajes');
+    const name = String(b.name || '').trim() || 'Cliente';
+    try {
+      const { body, code } = await demoMessage(env, s, String(b.kind), name);
+      await sendWhatsApp(s.whatsapp, phone, body);
+      await env.DB.prepare(`INSERT INTO messages (customer_id, phone, kind, body, send_at, status, sent_at, created_at, code, to_name, demo) VALUES (NULL, ?, ?, ?, ?, 'enviado', ?, ?, ?, ?, 1)`)
+        .bind(phone, b.kind === 'resena' ? 'resena' : 'demo', body, nowIso(), nowIso(), nowIso(), code, name).run();
+      return json({ ok: true, body });
+    } catch (e) {
+      return fail(e.message);
+    }
+  }
+
+  if (what === 'reviews' && method === 'GET') {
+    const since = new Date(Date.now() - 30 * 86400000).toISOString();
+    const rows = (await env.DB.prepare(`SELECT r.*, c.name AS customer_name, c.phone AS customer_phone, m.to_name FROM reviews r LEFT JOIN customers c ON c.id=r.customer_id LEFT JOIN messages m ON m.id=r.message_id WHERE r.demo=0 ORDER BY r.created_at DESC LIMIT 300`).all()).results;
+    const q = (sql) => env.DB.prepare(sql).bind(since).first();
+    const sent = await q(`SELECT COUNT(*) AS n, SUM(CASE WHEN opened_at IS NOT NULL THEN 1 ELSE 0 END) AS opened FROM messages WHERE kind='resena' AND status='enviado' AND demo=0 AND sent_at >= ?`);
+    const rated = await q(`SELECT COUNT(*) AS n, SUM(CASE WHEN r.stars >= 4 THEN 1 ELSE 0 END) AS good, SUM(CASE WHEN r.google_at IS NOT NULL THEN 1 ELSE 0 END) AS google FROM reviews r JOIN messages m ON m.id=r.message_id WHERE r.demo=0 AND m.sent_at >= ?`);
+    const all = await env.DB.prepare(`SELECT COUNT(*) AS n, AVG(stars) AS avg FROM reviews WHERE demo=0`).first();
+    return json({ rows, funnel: { sent: sent.n || 0, opened: sent.opened || 0, rated: rated.n || 0, good: rated.good || 0, google: rated.google || 0 }, total: all.n, avg: all.avg || 0 });
   }
 
   if (what === 'whatsapp') {
@@ -832,7 +1302,12 @@ async function adminRoutes(req, env, url, parts, ctx) {
     const count = {};
     for (const o of top) for (const it of JSON.parse(o.items)) count[it.name] = (count[it.name] || 0) + it.qty;
     const topItems = Object.entries(count).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name, qty]) => ({ name, qty }));
-    return json({ today: todayS, week: weekS, customers, messages: msgs, byType, perDay, topItems });
+    const since30 = new Date(Date.now() - 30 * 86400000).toISOString();
+    const wa = (await env.DB.prepare(`SELECT via_kind, COUNT(DISTINCT customer_id) AS clientes, COUNT(*) AS n, COALESCE(SUM(total),0) AS total FROM orders WHERE via_message IS NOT NULL AND created_at >= ? AND status != 'cancelado' GROUP BY via_kind`).bind(since30).all()).results;
+    const all30 = await q(`SELECT COALESCE(SUM(total),0) AS total FROM orders WHERE created_at >= ? AND status != 'cancelado'`, since30);
+    const waAll = await q(`SELECT COUNT(DISTINCT customer_id) AS clientes FROM orders WHERE via_message IS NOT NULL AND created_at >= ? AND status != 'cancelado'`, since30);
+    const sample = await q(`SELECT COUNT(*) AS n FROM customers WHERE sample=?`, 1);
+    return json({ today: todayS, week: weekS, customers, messages: msgs, byType, perDay, topItems, sample: sample.n, whatsapp: { byKind: wa, clientes: waAll.clientes || 0, total30: all30.total } });
   }
 
   return fail('No encontrado', 404);
@@ -880,6 +1355,6 @@ export default {
   },
   async scheduled(event, env, ctx) {
     await ensureDb(env);
-    ctx.waitUntil(processQueue(env, true));
+    ctx.waitUntil(dailyJobs(env).catch((e) => console.error(e)).then(() => processQueue(env, true)));
   },
 };

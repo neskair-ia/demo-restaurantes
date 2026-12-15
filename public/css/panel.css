@@ -264,3 +264,52 @@ body { background: #F2EDE4; }
 .daychips span { display: inline-block; padding: 7px 12px; border-radius: 999px; border: 1.5px solid var(--line-2); font-size: 13px; font-weight: 600; }
 .daychips input:checked + span { background: var(--bad); border-color: var(--bad); color: #fff; }
 .daychips input:focus-visible + span { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+/* Pie, avisos y agregados */
+.side .made-by { font-size: 11px; color: rgba(255,255,255,.4); margin: 8px 12px 2px; letter-spacing: .02em; }
+@media (max-width: 860px) { .side .made-by { display: none; } }
+h2.sec { font-size: 15px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 22px 0 10px; }
+.sample-note { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--muted); margin: 8px 2px 14px; }
+.note { background: var(--warn-soft, #FFF4DC); color: var(--ink-2); padding: 8px 12px; border-radius: 10px; margin: 10px 0 0; }
+.ct-row { margin-bottom: 8px; }
+.ct-row .input { flex: 1; min-width: 0; }
+
+/* Mostrar en vivo */
+.live h2 { margin-bottom: 2px; }
+.live-to { margin: 12px 0 4px; }
+.live-to .input { flex: 1; min-width: 160px; }
+.live-btns { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; margin-top: 14px; }
+.live-btns .btn { justify-content: flex-start; height: 46px; }
+.result { display: block; margin-top: 6px; color: var(--ok); font-weight: 600; }
+
+/* Promos */
+.camp .seg { margin: 6px 0 4px; }
+.camp .pick { max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 12px; padding: 6px 10px; margin-top: 8px; display: grid; gap: 2px; }
+.camp .pick .check[hidden] { display: none; }
+.camp .vars { margin: -4px 0 10px; }
+
+/* Volvieron por WhatsApp */
+.wa-back .kpis { margin: 12px 0 8px; }
+
+/* Agotados */
+.soldout-now { display: flex; gap: 8px; align-items: center; background: var(--bad); color: #fff; padding: 12px 16px; border-radius: 14px; margin-bottom: 14px; font-size: 14px; }
+.mrow.so { cursor: pointer; }
+.mrow.so.off { opacity: 1; }
+.mrow.so.off b { text-decoration: line-through; color: var(--muted); }
+.so-label { font-size: 13px; color: var(--muted); }
+.mrow.so.off .so-label { color: var(--bad); font-weight: 600; }
+
+/* Opiniones */
+.funnel { display: grid; gap: 10px; margin-top: 14px; }
+.fn-row { display: grid; grid-template-columns: minmax(150px, 1.3fr) 2fr 44px 44px; gap: 12px; align-items: center; font-size: 14px; }
+.fn-bar { height: 12px; background: var(--bg); border-radius: 999px; overflow: hidden; }
+.fn-bar i { display: block; height: 100%; background: var(--brand); border-radius: 999px; }
+.fn-row b { text-align: right; }
+@media (max-width: 600px) { .fn-row { grid-template-columns: 1fr 40px 40px; } .fn-bar { grid-column: 1 / -1; grid-row: 2; } }
+.rev { padding: 14px 18px; border-top: 1px solid var(--line); }
+.rev:first-child { border-top: 0; }
+.rev p { margin: 8px 0; }
+.rev.bad { background: #FFF6F4; }
+.stars-sm { display: inline-flex; gap: 1px; color: var(--line-2); }
+.stars-sm i.on { color: #E8A317; }
+.stars-sm svg { fill: currentColor; }

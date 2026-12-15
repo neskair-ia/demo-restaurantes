@@ -1,10 +1,19 @@
 import { $, $$, esc, money, api, toast, icon, openSheet, setBrand, store, fmtDay, fmtTime } from './lib.js';
+import { startI18n, setLang, getLang, setExtra } from './i18n.js';
+
+// El carrito guardado se borra solo a las 3 horas.
+const CART_TTL = 3 * 3600 * 1000;
+function loadCart() {
+  store.del('mx_cart');
+  const v = store.get('mx_cart2');
+  return v && Date.now() - v.at < CART_TTL && Array.isArray(v.items) ? v.items : [];
+}
 
 const app = $('#app');
 const S = {
   data: null,
   me: store.get('mx_me'),
-  cart: store.get('mx_cart', []),
+  cart: loadCart(),
   type: null, // mesa | reserva | retiro | delivery
   table: null,
   reservation: store.get('mx_res'),
@@ -15,7 +24,7 @@ const S = {
 };
 
 const TYPE_LABEL = { mesa: 'En la mesa', reserva: 'Comer en el local', retiro: 'Retiro en el local', delivery: 'Delivery' };
-const saveCart = () => store.set('mx_cart', S.cart);
+const saveCart = () => (S.cart.length ? store.set('mx_cart2', { at: Date.now(), items: S.cart }) : store.del('mx_cart2'));
 const tz = () => S.data?.restaurant?.timezone || 'America/Argentina/Buenos_Aires';
 
 /* ---------- Arranque ---------- */
@@ -30,17 +39,72 @@ async function boot() {
   const r = S.data.restaurant;
   document.title = r.name;
   setBrand(r.color);
+  setExtra(S.data.products);
+  startI18n();
+  trackMessage();
   window.addEventListener('popstate', route);
   route();
+  watchStock();
+  if (/^\/(opinar|reserva)\//.test(location.pathname)) return;
   if (S.me) refreshMe();
   else askIdentity();
+}
+
+// Si entró desde el link de un WhatsApp, se recuerda 14 días para saber qué mensaje lo trajo.
+function trackMessage() {
+  const u = new URL(location.href);
+  const code = u.searchParams.get('m');
+  if (!code) return;
+  store.set('mx_via', { code, at: Date.now() });
+  api('/api/public/open', { method: 'POST', body: { code } }).catch(() => {});
+  u.searchParams.delete('m');
+  history.replaceState({}, '', u.pathname + u.search + u.hash);
+}
+function viaCode() {
+  const v = store.get('mx_via');
+  return v && Date.now() - v.at < 14 * 86400000 ? v.code : null;
+}
+
+// Platos agotados: desaparecen de la carta sin recargar.
+function watchStock() {
+  setInterval(async () => {
+    if (document.hidden) return;
+    let ids;
+    try { ids = new Set((await api('/api/public/stock')).ids); } catch { return; }
+    const gone = S.data.products.filter((p) => !ids.has(p.id));
+    const known = new Set(S.data.products.map((p) => p.id));
+    const back = [...ids].some((id) => !known.has(id));
+    if (!gone.length && !back) return;
+    if (back) {
+      try { S.data = { ...S.data, ...(await api('/api/public/menu')) }; setExtra(S.data.products); } catch { return; }
+    } else {
+      S.data.products = S.data.products.filter((p) => ids.has(p.id));
+    }
+    const inCart = gone.filter((p) => S.cart.some((it) => it.productId === p.id));
+    if (inCart.length) {
+      S.cart = S.cart.filter((it) => ids.has(it.productId));
+      saveCart();
+      toast(`Se agotó: ${inCart.map((p) => p.name).join(', ')}. Lo sacamos de tu pedido.`, 'err');
+    }
+    if ($('.menu')) refreshMenu();
+  }, 6000);
+}
+
+function refreshMenu() {
+  const y = window.scrollY;
+  renderHome();
+  window.scrollTo(0, y);
 }
 
 function route() {
   const p = location.pathname;
   const mesa = /^\/mesa\/(\d+)/.exec(p);
   const pedido = /^\/pedido\/(\d+)/.exec(p);
+  const opinar = /^\/opinar\/([\w-]+)/.exec(p);
+  const reserva = /^\/reserva\/([\w-]+)/.exec(p);
   stopTracking();
+  if (opinar) return renderOpinion(opinar[1]);
+  if (reserva) return renderReservationLink(reserva[1]);
   if (pedido) return renderTracking(Number(pedido[1]));
   if (mesa) {
     S.type = 'mesa';
@@ -70,7 +134,7 @@ async function refreshMe() {
   try {
     const me = await api('/api/public/me?token=' + encodeURIComponent(S.me.token));
     S.me = { ...S.me, ...me };
-    store.set('mx_me', { id: me.id, name: me.name, phone: me.phone, token: me.token, visits: me.visits, rewardAvailable: me.rewardAvailable });
+    store.set('mx_me', { id: me.id, name: me.name, phone: me.phone, token: me.token, visits: me.visits, rewardAvailable: me.rewardAvailable, birthday: me.birthday });
     updateGreeting();
     renderLoyalty();
     updateCartBar();
@@ -110,12 +174,18 @@ function askIdentity(editing = false) {
         </div>
         <small class="muted">Código de área sin 0 y número sin 15.</small>
       </label>
+      <div class="field"><span>Cumpleaños (opcional)</span>
+        <div class="bday-row">
+          <select name="bd" aria-label="Día"><option value="">Día</option>${Array.from({ length: 31 }, (_, i) => `<option ${cur?.birthday?.slice(3) === String(i + 1).padStart(2, '0') ? 'selected' : ''}>${String(i + 1).padStart(2, '0')}</option>`).join('')}</select>
+          <select name="bm" aria-label="Mes"><option value="">Mes</option>${['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'].map((m, i) => `<option value="${String(i + 1).padStart(2, '0')}" ${cur?.birthday?.slice(0, 2) === String(i + 1).padStart(2, '0') ? 'selected' : ''}>${m}</option>`).join('')}</select>
+        </div>
+        <small class="muted">Te mandamos un regalo ese día.</small>
+      </div>
       <label class="check"><input type="checkbox" name="marketing" checked><span>Quiero recibir novedades y promos por WhatsApp</span></label>
       <p class="form-error" hidden></p>
       <button class="btn primary block lg" type="submit">${editing ? 'Guardar' : 'Ver la carta'}</button>
     </form>`, { locked: !editing });
   const form = s.el.querySelector('form');
-  form.name.focus();
   form.onsubmit = async (e) => {
     e.preventDefault();
     const err = form.querySelector('.form-error');
@@ -134,7 +204,8 @@ function askIdentity(editing = false) {
     const btn = form.querySelector('button[type=submit]');
     btn.disabled = true;
     try {
-      const me = await api('/api/public/customer', { method: 'POST', body: { name, phone, marketing: form.marketing.checked } });
+      const birthday = form.bd.value && form.bm.value ? `${form.bm.value}-${form.bd.value}` : '';
+      const me = await api('/api/public/customer', { method: 'POST', body: { name, phone, marketing: form.marketing.checked, birthday } });
       S.me = me;
       store.set('mx_me', me);
       s.close();
@@ -161,7 +232,8 @@ function renderHome() {
     <header class="hero" style="${r.hero ? `--hero:url('${esc(r.hero)}')` : ''}">
       <div class="hero-top">
         ${r.logo ? `<img class="logo" src="${esc(r.logo)}" alt="">` : '<span></span>'}
-        <button class="avatar" id="btnMe" aria-label="Mi cuenta">${icon('user', 18)}<span id="greet"></span></button>
+<div class="hero-actions"><button class="lang" id="btnLang" data-no-tr aria-label="Idioma / Language"><span class="${getLang() === 'es' ? 'on' : ''}">ES</span><span class="${getLang() === 'en' ? 'on' : ''}">EN</span></button>
+        <button class="avatar" id="btnMe" aria-label="Mi cuenta">${icon('user', 18)}<span id="greet"></span></button></div>
       </div>
       <div class="hero-text">
         <h1>${esc(r.name)}</h1>
@@ -202,11 +274,16 @@ function renderHome() {
           ${products.filter((p) => p.category_id === c.id).map(productCard).join('')}
         </section>`).join('')}
       <footer class="foot">${esc(r.name)}${r.address ? ` · ${esc(r.address)}` : ''}</footer>
+      <p class="made-by">Desarrollado por Neskair</p>
     </main>
 
     <div class="cartbar" id="cartbar" hidden></div>
   `;
   $('#btnMe').onclick = openProfile;
+  $('#btnLang').onclick = () => {
+    setLang(getLang() === 'es' ? 'en' : 'es');
+    $$('#btnLang span').forEach((x) => x.classList.toggle('on', x.textContent.toLowerCase() === getLang()));
+  };
   $$('.product').forEach((el) => (el.onclick = () => openProduct(Number(el.dataset.id))));
   $$('.mode').forEach((el) => (el.onclick = () => chooseType(el.dataset.type)));
   if ($('#btnCall')) $('#btnCall').onclick = openCall;
@@ -436,7 +513,7 @@ function openProduct(id, editIndex = null) {
                 ${o.price ? `<span class="opt-price">+ ${money(o.price)}</span>` : ''}
               </label>`).join('')}
           </fieldset>`).join('')}
-        <label class="field"><span>Aclaraciones</span><textarea id="pNote" rows="2" placeholder="Ej: bien caliente, sin sal">${esc(prev?.note || '')}</textarea></label>
+        <label class="field"><span>Aclaraciones</span><textarea id="pNote" rows="2" placeholder="${esc(p.hint || 'Escribí si necesitás algo especial')}">${esc(prev?.note || '')}</textarea></label>
       </div>
       <div class="ps-foot">
         <div class="stepper"><button type="button" data-q="-1" aria-label="Menos">${icon('minus')}</button><span id="pQty"></span><button type="button" data-q="1" aria-label="Más">${icon('plus')}</button></div>
@@ -685,7 +762,7 @@ function openPay() {
     el.appendChild(overlay);
     try {
       const body = {
-        token: S.me.token, type: S.type, table: S.table, address: S.address, notes: S.notes, paymentMethod: S.pay,
+        token: S.me.token, type: S.type, table: S.table, address: S.address, notes: S.notes, paymentMethod: S.pay, via: viaCode(),
         reservation: S.type === 'reserva' ? S.reservation : undefined,
         items: S.cart.map((it) => ({ productId: it.productId, qty: it.qty, options: it.options, note: it.note })),
       };
@@ -696,6 +773,7 @@ function openPay() {
       if (S.type === 'reserva') { store.del('mx_res'); S.reservation = null; }
       s.close();
       store.set('mx_lastOrder', res.id);
+      store.del('mx_via');
       go('/pedido/' + res.id);
       refreshMe();
     } catch (ex) {
@@ -789,6 +867,102 @@ function showDone({ title, text, sub }) {
       <button class="btn primary block lg" data-close>Listo</button>
     </div>`);
   return s;
+}
+
+/* ---------- Calificación (link del WhatsApp) ---------- */
+
+async function renderOpinion(code) {
+  app.innerHTML = '<div class="boot"><span class="spinner"></span></div>';
+  let d;
+  try { d = await api('/api/public/op/' + code); } catch (e) {
+    app.innerHTML = `<div class="empty-state"><p>${esc(e.message)}</p><button class="btn" id="bk">Ir a la carta</button></div>`;
+    $('#bk').onclick = () => go('/');
+    return;
+  }
+  let stars = d.stars;
+  if (stars && stars <= 3) d.sent = true;
+  const paint = () => {
+    app.innerHTML = `
+      <div class="opinion">
+        <p class="op-brand">${esc(d.restaurant)}</p>
+        <h1>${d.name ? `Hola, ${esc(d.name)}. ¿Cómo estuvo todo?` : '¿Cómo estuvo todo?'}</h1>
+        <p class="muted">Tocá las estrellas para calificar.</p>
+        <div class="stars ${d.stars ? 'done' : ''}" id="stars">${[1, 2, 3, 4, 5].map((n) => `<button data-s="${n}" class="${n <= stars ? 'on' : ''}" aria-label="${n}">${icon('star', 36)}</button>`).join('')}</div>
+        <div id="opNext"></div>
+        <p class="made-by">Desarrollado por Neskair</p>
+      </div>`;
+    const next = $('#opNext');
+    if (stars >= 4 && d.google) {
+      next.innerHTML = '<h2>¡Gracias!</h2><p class="muted">Nos ayudás muchísimo dejando tu reseña en Google.</p><button class="btn primary block lg" id="goGoogle">Dejar reseña en Google</button><button class="btn ghost block" id="toMenu">Ir a la carta</button>';
+      $('#goGoogle').onclick = async () => {
+        try { await api(`/api/public/op/${code}/google`, { method: 'POST' }); } catch { /* sigue */ }
+        location.href = d.google;
+      };
+    } else if (stars && stars <= 3 && d.sent) {
+      next.innerHTML = '<h2>¡Gracias!</h2><p class="muted">Gracias por contarnos. El dueño ya lo está leyendo.</p><button class="btn ghost block" id="toMenu">Ir a la carta</button>';
+    } else if (stars && stars <= 3) {
+      next.innerHTML = '<label class="field"><span>Contanos qué pasó</span><textarea id="opText" rows="4"></textarea></label><p class="muted small">Lo lee el dueño y nos sirve para mejorar.</p><button class="btn primary block lg" id="opSend">Enviar</button>';
+      $('#opSend').onclick = async (e) => {
+        e.target.disabled = true;
+        try {
+          await api('/api/public/op/' + code, { method: 'POST', body: { stars, comment: $('#opText').value } });
+          d.sent = true;
+          d.stars = stars;
+          paint();
+        } catch (ex) { toast(ex.message, 'err'); e.target.disabled = false; }
+      };
+    }
+    if ($('#toMenu')) $('#toMenu').onclick = () => go('/');
+    $('#stars').onclick = async (e) => {
+      const b = e.target.closest('[data-s]');
+      if (!b || d.stars) return;
+      stars = Number(b.dataset.s);
+      if (stars >= 4) {
+        try {
+          const r = await api('/api/public/op/' + code, { method: 'POST', body: { stars } });
+          d.google = r.google;
+          d.stars = stars;
+        } catch (ex) { toast(ex.message, 'err'); return; }
+      }
+      paint();
+    };
+  };
+  paint();
+}
+
+/* ---------- Reserva (link del WhatsApp) ---------- */
+
+async function renderReservationLink(code) {
+  app.innerHTML = '<div class="boot"><span class="spinner"></span></div>';
+  let r;
+  try { r = await api('/api/public/res/' + code); } catch (e) {
+    app.innerHTML = `<div class="empty-state"><p>${esc(e.message)}</p><button class="btn" id="bk">Ir a la carta</button></div>`;
+    $('#bk').onclick = () => go('/');
+    return;
+  }
+  const when = `${fmtDay(r.date, { weekday: 'long', day: 'numeric', month: 'long' })} · ${r.time} · ${r.people} ${r.people === 1 ? 'persona' : 'personas'}`;
+  const paint = () => {
+    const active = r.status === 'confirmada';
+    app.innerHTML = `
+      <div class="opinion">
+        <p class="op-brand">${esc(r.restaurant)}</p>
+        <div class="ok-badge ${active ? '' : 'bad'}">${icon(active ? 'calendar' : 'x', 30)}</div>
+        <h1>${r.status === 'cancelada' ? 'Reserva cancelada' : 'Tu reserva'}</h1>
+        <p class="res-when">${esc(when)}</p>
+        ${active ? '<button class="btn danger block lg" id="resCancel">No puedo ir, liberar la mesa</button>' : `<p class="muted">${r.status === 'cancelada' ? 'Listo, liberamos la mesa. ¡Te esperamos otro día!' : 'Esta reserva ya no está activa.'}</p>`}
+        <button class="btn ghost block" id="toMenu">Ir a la carta</button>
+        <p class="made-by">Desarrollado por Neskair</p>
+      </div>`;
+    $('#toMenu').onclick = () => go('/');
+    if ($('#resCancel')) $('#resCancel').onclick = async (e) => {
+      e.target.disabled = true;
+      try {
+        r.status = (await api(`/api/public/res/${code}/cancel`, { method: 'POST' })).status;
+        paint();
+      } catch (ex) { toast(ex.message, 'err'); e.target.disabled = false; }
+    };
+  };
+  paint();
 }
 
 /* ---------- Llamar al mozo ---------- */

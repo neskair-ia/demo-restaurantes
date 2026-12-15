@@ -25,3 +25,8 @@ Fotos de Wikimedia Commons usadas en la carta de demostración. Reemplazalas por
 - tiramisu.jpg: Sharon Chen from Austin, United States · CC BY 2.0 · https://commons.wikimedia.org/wiki/File:Classic_Italian_Tiramisu-3_(29989504485).jpg
 - helado.jpg: Acabashi · CC BY-SA 4.0 · https://commons.wikimedia.org/wiki/File:Crumble_and_ice_cream_at_Black_Horse_Inn,_Nuthurst,_West_Sussex,_England.jpg
 - hero.jpg: Horacio Cambeiro · CC BY-SA 3.0 · https://commons.wikimedia.org/wiki/File:Asado_de_cerdo_con_costillas_y_chorizos_al_estilo_argentino_(presentaci%C3%B3n).jpg
+- choripan.jpg: "Choripán argentino tradicional", Wikimedia Commons, CC BY 3.0 (recortada).
+- vacio.jpg: "Grilled Argentine vacío beef, parrillero chorizo and mignon bread on a traditional chulengo barbecue", Wikimedia Commons, CC BY-SA 3.0 (recortada).
+- ravioles.jpg: "Ravioli 3", Wikimedia Commons, CC BY-SA 4.0 (recortada).
+- panqueque.jpg: "Panqueques (8724000568)", Juan Eduardo De Cristofaro, Wikimedia Commons, CC BY 2.0 (recortada).
+- cerveza.jpg: "IPA in a pint glass", Wikimedia Commons, CC BY-SA 3.0 (recortada).

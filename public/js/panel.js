@@ -3,8 +3,8 @@ import qrcode from '/vendor/qrcode.mjs';
 
 const app = $('#app');
 const P = {
-  token: store.get('mx_staff'),
-  role: store.get('mx_role'),
+  token: null,
+  role: null,
   view: 'pedidos',
   feed: null,
   settings: null,
@@ -25,10 +25,12 @@ const NAV = [
   ['pedidos', 'list', 'Pedidos', false],
   ['llamados', 'bell', 'Llamados', false],
   ['reservas', 'calendar', 'Reservas', false],
+  ['agotados', 'x', 'Agotados', false],
   ['resumen', 'chart', 'Resumen', true],
   ['carta', 'plate', 'Carta', true],
   ['mesas', 'qr', 'Mesas y QR', true],
   ['clientes', 'people', 'Clientes', true],
+  ['opiniones', 'star', 'Opiniones', true],
   ['seguimiento', 'star', 'Fidelización', true],
   ['mensajes', 'chat', 'WhatsApp', true],
   ['ajustes', 'gear', 'Ajustes', true],
@@ -83,8 +85,8 @@ function renderLogin() {
       const r = await api('/api/staff/login', { method: 'POST', body: { pin: pin.value } });
       P.token = r.token;
       P.role = r.role;
-      store.set('mx_staff', r.token);
-      store.set('mx_role', r.role);
+      store.del('mx_staff');
+      store.del('mx_role');
       renderShell();
     } catch (ex) {
       err.textContent = ex.message;
@@ -120,6 +122,7 @@ function renderShell() {
           <button class="nav-btn" id="sound">${icon('volume', 19)}<span>Activar sonido</span></button>
           <a class="nav-btn" href="/" target="_blank" rel="noopener">${icon('link', 19)}<span>Ver carta</span></a>
           <button class="nav-btn" id="out">${icon('logout', 19)}<span>Salir</span></button>
+          <p class="made-by">Desarrollado por Neskair</p>
         </div>
       </aside>
       <main class="main">
@@ -431,6 +434,7 @@ VIEWS.resumen = async (el) => {
       <div class="kpi"><small>Clientes</small><b>${st.customers.n || 0}</b><span>${st.customers.recurrentes || 0} volvieron más de una vez</span></div>
       <div class="kpi"><small>WhatsApp</small><b>${st.messages.enviados || 0}</b><span>${st.messages.resenas || 0} pedidos de reseña · ${st.messages.programados || 0} programados</span></div>
     </div>
+    ${waCard(st)}
     <div class="two">
       <section class="card">
         <h2>Ventas por día</h2>
@@ -563,6 +567,7 @@ function editProduct(p) {
             <label class="field grow"><span>Categoría</span><select name="category">${cats.map((c) => `<option value="${c.id}" ${p?.category_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
           </div>
           <label class="field"><span>Descripción</span><textarea name="description" rows="2">${esc(p?.description || '')}</textarea></label>
+          <label class="field"><span>Ejemplo para las aclaraciones (opcional)</span><input name="hint" value="${esc(p?.hint || '')}" placeholder="Ej: punto de la carne, sin cebolla"></label>
           <div class="row gap">
             <label class="field grow"><span>Etiqueta (opcional)</span><input name="tag" value="${esc(p?.tag || '')}" placeholder="Ej: Más pedido, Nuevo"></label>
             <label class="check grow"><input type="checkbox" name="active" ${p?.active === 0 ? '' : 'checked'}><span>Disponible</span></label>
@@ -652,7 +657,7 @@ function editProduct(p) {
     }
     const body = {
       name: f.name.value.trim(), price: Number(f.price.value), category_id: Number(f.category.value),
-      description: f.description.value.trim(), tag: f.tag.value.trim(), active: f.active.checked, image: st.image, options: groups,
+      description: f.description.value.trim(), hint: f.hint.value.trim(), tag: f.tag.value.trim(), active: f.active.checked, image: st.image, options: groups,
     };
     if (!body.name) return toast('Falta el nombre', 'err');
     if (!(body.price >= 0) || f.price.value === '') return toast('Falta el precio', 'err');
@@ -730,7 +735,7 @@ VIEWS.clientes = async (el) => {
     const rows = await call('/api/staff/customers?q=' + encodeURIComponent($('#q', el).value));
     const L = P.info?.loyalty || { visits: 5 };
     $('#clist', el).innerHTML = rows.length ? `<table class="tbl click"><thead><tr><th>Nombre</th><th>WhatsApp</th><th class="r">Visitas</th><th class="r">Gastado</th><th>Última visita</th><th>Fidelidad</th></tr></thead><tbody>
-      ${rows.map((c) => `<tr data-c="${c.id}"><td><b>${esc(c.name)}</b></td><td>+${esc(c.phone)}</td><td class="r">${c.visits}</td><td class="r">${money(c.total_spent)}</td><td>${c.last_visit_date ? esc(fmtDay(c.last_visit_date)) : '<span class="muted">-</span>'}</td>
+      ${rows.map((c) => `<tr data-c="${c.id}"><td><b>${esc(c.name)}</b>${c.sample ? ' <span class="pill">Muestra</span>' : ''}</td><td>+${esc(c.phone)}</td><td class="r">${c.visits}</td><td class="r">${money(c.total_spent)}</td><td>${c.last_visit_date ? esc(fmtDay(c.last_visit_date)) : '<span class="muted">-</span>'}</td>
         <td>${c.reward_available ? `<span class="pill ok">${L.discount}% off listo</span>` : `<span class="muted small">${c.visits % L.visits} de ${L.visits}</span>`}</td></tr>`).join('')}
       </tbody></table>` : '<p class="empty">Todavía no hay clientes.</p>';
   };
@@ -740,7 +745,7 @@ VIEWS.clientes = async (el) => {
   await load();
 };
 
-const MSG_KIND = { resena: 'Reseña', vuelta: 'Volver a venir', fidelidad: 'Premio', campana: 'Campaña', prueba: 'Prueba' };
+const MSG_KIND = { resena: 'Pedido de reseña', vuelta: 'Volvé al local', fidelidad: 'Descuento por visitas', campana: 'Promo', prueba: 'Prueba', confirmado: 'Pedido confirmado', listo: 'Pedido listo', reserva: 'Reserva confirmada', recordatorio: 'Recordatorio de reserva', cumple: 'Cumpleaños', queja: 'Queja al dueño', cancelacion: 'Reserva cancelada', informe: 'Informe', demo: 'Mostrar en vivo' };
 const MSG_ST = { programado: 'Programado', enviando: 'Enviando', enviado: 'Enviado', error: 'Error', cancelado: 'Cancelado', omitido: 'Omitido' };
 
 async function openCustomer(id) {
@@ -773,7 +778,14 @@ async function openCustomer(id) {
 
 /* ---------- Fidelización y seguimiento ---------- */
 
-const VARS = ['nombre', 'restaurante', 'link_resena', 'promo', 'link', 'visitas', 'faltan', 'descuento', 'progreso'];
+const VARS = ['nombre', 'restaurante', 'carta', 'promo', 'visitas', 'faltan', 'descuento', 'progreso'];
+const CARD_VARS = {
+  confirm: ['nombre', 'restaurante', 'pedido', 'total', 'detalle', 'link_pedido'],
+  ready: ['nombre', 'restaurante', 'pedido'],
+  readyDelivery: ['nombre', 'pedido', 'direccion'],
+  reminder: ['nombre', 'restaurante', 'hora', 'personas', 'link_cancelar'],
+  review: ['nombre', 'restaurante', 'link_opinion', 'progreso'],
+};
 const DAYS = [[1, 'Lunes'], [2, 'Martes'], [3, 'Miércoles'], [4, 'Jueves'], [5, 'Viernes'], [6, 'Sábado'], [0, 'Domingo']];
 
 VIEWS.seguimiento = async (el) => {
@@ -786,10 +798,19 @@ VIEWS.seguimiento = async (el) => {
     <section class="card demo-card ${A.demo ? 'on' : ''}">
       <label class="switch-row"><div><b>Modo demostración</b><small class="muted">Para mostrar en vivo: la reseña llega al minuto de entregar el pedido y el mensaje de volver a los 3 minutos.</small></div><label class="switch"><input type="checkbox" id="demo" ${A.demo ? 'checked' : ''}><span></span></label></label>
     </section>
+    <h2 class="sec">Pedidos y reservas</h2>
     <div class="flow">
-      ${autoCard('review', 'Pedido de reseña en Google', `Se manda <input class="input xs" type="number" min="5" id="revDelay" value="${A.review.delayMinutes}"> minutos después de entregar el pedido. Una vez por mes como máximo por cliente.`, A.review)}
+      ${autoCard('confirm', 'Pedido confirmado', 'Se manda apenas el cliente paga. Incluye el link para seguir el pedido.', A.confirm)}
+      ${autoCard('ready', 'Pedido listo (para llevar)', 'Se manda cuando lo marcás como listo en Pedidos.', A.ready)}
+      ${autoCard('readyDelivery', 'Pedido listo (delivery)', 'Se manda cuando el pedido sale para la casa del cliente.', { enabled: A.ready.enabled, text: A.ready.textDelivery }, true)}
+      ${autoCard('reminder', 'Recordatorio de reserva', 'Se manda el mismo día de la reserva a las 10 (en modo demostración, a los 2 minutos). Trae el botón para liberar la mesa.', A.reminder)}
+    </div>
+    <h2 class="sec">Después de la visita</h2>
+    <div class="flow">
+      ${autoCard('review', 'Pedido de reseña en Google', `Se manda <input class="input xs" type="number" min="5" id="revDelay" value="${A.review.delayMinutes}"> minutos después de entregar el pedido. Con 4 o 5 estrellas lo invita a Google; con 3 o menos, la queja te llega solo a vos.`, A.review)}
       ${autoCard('comeback', 'Invitación a volver', `Se manda <input class="input xs" type="number" min="1" id="cbDays" value="${A.comeback.delayDays}"> días después de la visita, con la promo de ese día. Si el cliente volvió antes, no se manda.`, A.comeback)}
-      ${autoCard('reward', 'Aviso de premio', `Se manda cuando el cliente completa sus visitas.`, A.reward)}
+      ${autoCard('reward', 'Descuento por visitas', `Se manda cuando el cliente completa sus visitas.`, A.reward)}
+      ${autoCard('birthday', 'Cumpleaños', 'Se manda el día del cumpleaños a las 10, si el cliente lo cargó.', A.birthday)}
     </div>
     <div class="two">
       <section class="card">
@@ -832,6 +853,10 @@ VIEWS.seguimiento = async (el) => {
         review: { enabled: $('#en_review', el).checked, delayMinutes: Math.max(5, Number($('#revDelay', el).value) || 90), text: $('#t_review', el).value },
         comeback: { enabled: $('#en_comeback', el).checked, delayDays: Math.max(1, Number($('#cbDays', el).value) || 14), text: $('#t_comeback', el).value },
         reward: { enabled: $('#en_reward', el).checked, text: $('#t_reward', el).value },
+        birthday: { enabled: $('#en_birthday', el).checked, text: $('#t_birthday', el).value },
+        confirm: { enabled: $('#en_confirm', el).checked, text: $('#t_confirm', el).value },
+        ready: { enabled: $('#en_ready', el).checked, text: $('#t_ready', el).value, textDelivery: $('#t_readyDelivery', el).value },
+        reminder: { enabled: $('#en_reminder', el).checked, text: $('#t_reminder', el).value },
       },
       loyalty: { enabled: $('#lEn', el).checked, visits: Math.max(1, Number($('#lVisits', el).value) || 5), discount: Math.min(100, Math.max(1, Number($('#lDisc', el).value) || 10)) },
       promos,
@@ -844,13 +869,13 @@ VIEWS.seguimiento = async (el) => {
   };
 };
 
-function autoCard(key, title, desc, cfg) {
+function autoCard(key, title, desc, cfg, noSwitch = false) {
   return `
     <section class="card auto">
-      <label class="switch-row"><b>${title}</b><label class="switch"><input type="checkbox" id="en_${key}" ${cfg.enabled ? 'checked' : ''}><span></span></label></label>
+      <label class="switch-row"><b>${title}</b>${noSwitch ? '' : `<label class="switch"><input type="checkbox" id="en_${key}" ${cfg.enabled ? 'checked' : ''}><span></span></label>`}</label>
       <p class="muted small desc">${desc}</p>
       <textarea class="input ta" id="t_${key}" rows="4">${esc(cfg.text)}</textarea>
-      <div class="vars">${VARS.map((v) => `<button type="button" data-var="${v}" data-for="${key}">{${v}}</button>`).join('')}</div>
+      <div class="vars">${(CARD_VARS[key] || VARS).map((v) => `<button type="button" data-var="${v}" data-for="${key}">{${v}}</button>`).join('')}</div>
       <div class="bubble"><small>Vista previa</small><p id="pv_${key}">${esc(preview(cfg.text, P.settings))}</p></div>
     </section>`;
 }
@@ -859,9 +884,11 @@ function preview(text, s) {
   const L = s.loyalty;
   const day = new Date().getDay();
   const vars = {
-    nombre: 'Lucía', restaurante: s.restaurant.name, link_resena: s.restaurant.reviewUrl, link: location.origin,
-    promo: s.promos[day] || s.promos.fallback, visitas: L.visits, faltan: 2, descuento: L.discount,
-    progreso: `Te faltan 2 visitas para tu ${L.discount}% de descuento.`,
+    nombre: 'Lucía', restaurante: s.restaurant.name, link_resena: s.restaurant.reviewUrl, link: location.origin + '/?m=ab12cd', carta: location.origin + '/?m=ab12cd',
+    link_opinion: location.origin + '/opinar/ab12cd', promo: s.promos[day] || s.promos.fallback, visitas: L.visits, faltan: 2, descuento: L.discount,
+    progreso: `Te faltan 2 visitas para tu ${L.discount}% de descuento.`, pedido: 128, total: '$34.800',
+    detalle: `Lo tenés listo en unos ${s.ordering?.prepMinutes || 25} minutos.`, link_pedido: location.origin + '/pedido/128',
+    direccion: 'Av. Santa Fe 2450, 3° B', hora: '21:00', personas: '4 personas', link_cancelar: location.origin + '/reserva/ab12cd',
   };
   return String(text || '').replace(/\{(\w+)\}/g, (m, k) => (vars[k] !== undefined ? vars[k] : m)).replace(/\n{2,}/g, '\n').trim();
 }
@@ -869,7 +896,8 @@ function preview(text, s) {
 /* ---------- Mensajes de WhatsApp ---------- */
 
 VIEWS.mensajes = async (el) => {
-  const [rows, wa] = await Promise.all([call('/api/staff/messages'), call('/api/staff/whatsapp/status').catch(() => ({ ok: false, state: 'error' }))]);
+  const [rows, wa, camp, set] = await Promise.all([call('/api/staff/messages'), call('/api/staff/whatsapp/status').catch(() => ({ ok: false, state: 'error' })), call('/api/staff/campaign'), call('/api/staff/settings')]);
+  P.settings = set;
   const counts = rows.reduce((a, m) => ((a[m.status] = (a[m.status] || 0) + 1), a), {});
   el.innerHTML = `
     <header class="vh row between"><div><h1>WhatsApp</h1><p class="muted">Todo lo que se manda y lo que está programado. Las respuestas de los clientes llegan a Chatwoot.</p></div>
@@ -878,6 +906,7 @@ VIEWS.mensajes = async (el) => {
         ${P.settings?.whatsapp?.chatwootUrl ? `<a class="btn" href="${esc(P.settings.whatsapp.chatwootUrl)}" target="_blank" rel="noopener">${icon('chat', 16)} Abrir Chatwoot</a>` : ''}
         <button class="btn primary" id="newCamp">${icon('send', 16)} Enviar promo</button>
       </div></header>
+    ${liveBox(camp)}
     <div class="tabs" id="mtabs">
       ${[['all', 'Todos', rows.length], ['programado', 'Programados', counts.programado || 0], ['enviado', 'Enviados', counts.enviado || 0], ['error', 'Con error', counts.error || 0]].map(([k, l, n], i) => `<button data-f="${k}" class="${i === 0 ? 'on' : ''}">${l} <span>${n}</span></button>`).join('')}
     </div>
@@ -888,7 +917,7 @@ VIEWS.mensajes = async (el) => {
       ${list.map((m) => `<tr><td><b>${esc(m.customer_name || '+' + m.phone)}</b><small class="muted block">+${esc(m.phone)}</small></td><td>${esc(MSG_KIND[m.kind] || m.kind)}</td>
         <td>${esc(fmtDateTime(m.sent_at || m.send_at, TZ()))}${m.status === 'programado' ? `<small class="muted block">${new Date(m.send_at) > new Date() ? 'en ' + until(m.send_at) : 'en cola'}</small>` : ''}</td>
         <td><span class="pill ${m.status}">${esc(MSG_ST[m.status] || m.status)}</span>${m.error ? `<small class="err block">${esc(m.error)}</small>` : ''}</td>
-        <td class="msg">${m.body ? esc(m.body) : '<span class="muted">Se arma al enviarse</span>'}</td>
+        <td class="msg">${m.body ? esc(m.body) : '<span class="muted">Se arma al enviarse</span>'}${resultLine(m)}</td>
         <td class="nowrap">${['programado', 'error'].includes(m.status) ? `<button class="btn sm" data-now="${m.id}">Enviar ya</button> <button class="icon-btn sm" data-cancel="${m.id}" title="Cancelar">${icon('x', 14)}</button>` : ''}</td></tr>`).join('')}
       </tbody></table>` : '<p class="empty">No hay mensajes.</p>';
   };
@@ -910,7 +939,9 @@ VIEWS.mensajes = async (el) => {
     }
     if (c) { await call(`/api/staff/messages/${c.dataset.cancel}/cancel`, { method: 'POST' }); VIEWS.mensajes(el); }
   };
-  $('#newCamp', el).onclick = () => openCampaign(() => VIEWS.mensajes(el));
+  $('#newCamp', el).onclick = () => openCampaign(camp, () => VIEWS.mensajes(el));
+  bindLive(el, camp);
+
 };
 
 function until(iso) {
@@ -920,33 +951,84 @@ function until(iso) {
   return `${Math.round(m / 1440)} días`;
 }
 
-function openCampaign(done) {
+const CAMP_VARS = ['nombre', 'restaurante', 'visitas', 'faltan', 'descuento', 'promo', 'carta'];
+
+function openCampaign(camp, done) {
   const promo = P.info?.promo || '';
   const s = openSheet(`
-    <form class="sheet-body">
+    <form class="sheet-body camp">
       <button type="button" class="sheet-x" data-close>${icon('x')}</button>
       <h2>Enviar promo</h2>
-      <p class="muted">Se manda por WhatsApp a los clientes que aceptaron recibir mensajes.</p>
-      <label class="field"><span>A quiénes</span><select name="seg">
-        <option value="todos">Todos los clientes</option>
-        <option value="inactivos">Los que no vienen hace más de 30 días</option>
-        <option value="frecuentes">Frecuentes (3 visitas o más)</option>
-        <option value="premio">Los que tienen el descuento sin usar</option>
-      </select></label>
-      <label class="field"><span>Mensaje</span><textarea name="text" rows="4">Hola {nombre}, hoy en {restaurante}: ${esc(promo || 'el postre va de regalo')}. Pedí o reservá acá: {link}</textarea></label>
-      <p class="muted small">Podés usar {nombre}, {restaurante}, {link}, {promo}. Se envían de a uno, con unos segundos entre cada mensaje.</p>
-      <button class="btn primary block lg">Enviar</button>
+      <p class="muted">Sale al instante por WhatsApp. Cada mensaje lleva su propio link a la carta para saber quién volvió.</p>
+      <div class="seg" id="cmMode"><button type="button" data-m="grupo" class="on">A un grupo</button><button type="button" data-m="personas">Elegir personas</button></div>
+      <div id="cmGrupo">
+        <label class="field"><span>A quiénes</span><select name="seg">
+          <option value="todos">Todos los clientes que aceptan mensajes</option>
+          <option value="inactivos">Los que no vienen hace más de 30 días</option>
+          <option value="frecuentes">Frecuentes (3 visitas o más)</option>
+          <option value="nuevos">Nuevos (1 visita)</option>
+          <option value="premio">Los que tienen el descuento sin usar</option>
+        </select></label>
+      </div>
+      <div id="cmPersonas" hidden>
+        <input class="input" id="cmSearch" placeholder="Buscar cliente">
+        <div class="pick" id="cmList">${camp.customers.length ? camp.customers.map((c) => `<label class="check" data-name="${esc(c.name.toLowerCase())}"><input type="checkbox" data-cid="${c.id}"><span>${esc(c.name)} <small class="muted">+${esc(c.phone)}</small></span></label>`).join('') : '<p class="muted small">Todavía no hay clientes reales.</p>'}</div>
+        ${camp.contacts.length ? `<p class="label">Contactos de avisos</p>${camp.contacts.map((c, i) => `<label class="check"><input type="checkbox" data-ct="${i}"><span>${esc(c.name)} <small class="muted">+${esc(c.phone)}</small></span></label>`).join('')}` : ''}
+        <p class="label">Otra persona</p>
+        <div class="row gap"><input class="input grow" id="cmOName" placeholder="Nombre"><input class="input grow" id="cmOPhone" inputmode="tel" placeholder="WhatsApp, ej: 5491123456789"></div>
+      </div>
+      <label class="field"><span>Mensaje</span><textarea name="text" id="cmText" rows="4">Hola {nombre}, hoy en {restaurante}: ${esc(promo || 'el postre va de regalo')}. Pedí o reservá acá: {carta}</textarea></label>
+      <div class="vars">${CAMP_VARS.map((v) => `<button type="button" data-v="${v}">{${v}}</button>`).join('')}</div>
+      <div class="bubble"><small>Vista previa</small><p id="cmPv"></p></div>
+      <p class="sample-note">${icon('people', 16)} Los ${camp.sample} clientes de muestra nunca reciben mensajes.</p>
+      <button class="btn primary block lg">Enviar ahora</button>
     </form>`);
   const f = $('form', s.el);
+  let mode = 'grupo';
+  const pv = () => { $('#cmPv', s.el).textContent = preview($('#cmText', s.el).value, P.settings); };
+  pv();
+  $('#cmText', s.el).oninput = pv;
+  $('.vars', s.el).onclick = (e) => {
+    const b = e.target.closest('[data-v]');
+    if (!b) return;
+    const ta = $('#cmText', s.el);
+    const pos = ta.selectionStart ?? ta.value.length;
+    ta.value = ta.value.slice(0, pos) + `{${b.dataset.v}}` + ta.value.slice(ta.selectionEnd ?? pos);
+    ta.focus();
+    pv();
+  };
+  $('#cmMode', s.el).onclick = (e) => {
+    const b = e.target.closest('[data-m]');
+    if (!b) return;
+    mode = b.dataset.m;
+    $$('#cmMode button', s.el).forEach((x) => x.classList.toggle('on', x === b));
+    $('#cmGrupo', s.el).hidden = mode !== 'grupo';
+    $('#cmPersonas', s.el).hidden = mode !== 'personas';
+  };
+  $('#cmSearch', s.el).oninput = (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    $$('#cmList [data-name]', s.el).forEach((l) => (l.hidden = q && !l.dataset.name.includes(q)));
+  };
   f.onsubmit = async (e) => {
     e.preventDefault();
+    const body = { text: f.text.value, mode };
+    if (mode === 'grupo') body.segment = f.seg.value;
+    else {
+      body.customerIds = $$('[data-cid]:checked', s.el).map((i) => Number(i.dataset.cid));
+      body.others = $$('[data-ct]:checked', s.el).map((i) => camp.contacts[Number(i.dataset.ct)]);
+      const on = $('#cmOName', s.el).value.trim(), op = $('#cmOPhone', s.el).value.trim();
+      if (op) body.others.push({ name: on, phone: op });
+      if (!body.customerIds.length && !body.others.length) return toast('Elegí al menos una persona', 'err');
+    }
     if (!await confirmBox('¿Enviar este mensaje ahora?', 'Enviar')) return;
+    const btn = $('button.primary', f);
+    btn.disabled = true;
     try {
-      const r = await call('/api/staff/campaign', { method: 'POST', body: { text: f.text.value, segment: f.seg.value } });
-      toast(r.count ? `Enviando a ${r.count} ${r.count === 1 ? 'cliente' : 'clientes'}` : 'No hay clientes en ese grupo');
+      const r = await call('/api/staff/campaign', { method: 'POST', body });
+      toast(r.count ? `Enviado a ${r.sent} de ${r.count} ${r.count === 1 ? 'persona' : 'personas'}` : 'No hay nadie en ese grupo', r.count && r.sent < r.count ? 'err' : '');
       s.close();
       done && done();
-    } catch (ex) { toast(ex.message, 'err'); }
+    } catch (ex) { toast(ex.message, 'err'); btn.disabled = false; }
   };
 }
 
@@ -1021,6 +1103,7 @@ VIEWS.ajustes = async (el) => {
         <div class="row gap mt wrap"><button class="btn" id="wCheck">Probar conexión</button><span id="wState" class="muted small"></span></div>
         <div class="row gap mt"><input class="input" id="wTestPhone" placeholder="Número para prueba, ej: 5491123456789"><button class="btn" id="wTest">${icon('send', 14)} Enviar prueba</button></div>
       </section>
+      ${contactsCard(s.alerts?.contacts || [])}
       <section class="card">
         <h2>Acceso al panel</h2>
         <div class="row gap wrap">
@@ -1035,6 +1118,8 @@ VIEWS.ajustes = async (el) => {
     $('#logoBox', el).innerHTML = img.logo ? `<img src="${esc(img.logo)}" alt="">` : icon('image', 20);
     $('#heroBox', el).innerHTML = img.hero ? `<img src="${esc(img.hero)}" alt="">` : icon('image', 20);
   };
+  bindContacts(el);
+  const readContacts = () => readContactsFrom(el);
   paintUp();
   el.onchange = async (e) => {
     const up = e.target.closest('[data-up]');
@@ -1067,6 +1152,7 @@ VIEWS.ajustes = async (el) => {
         maxPeople: Math.max(1, Number($('#oMax', el).value) || 12), transferAlias: $('#oAlias', el).value.trim(),
       },
       whatsapp: wa(),
+      alerts: { contacts: readContacts() },
       pins: { mozo: $('#pMozo', el).value.trim(), admin: $('#pAdmin', el).value.trim() },
     };
     await call('/api/staff/settings', { method: 'PUT', body });
@@ -1090,6 +1176,181 @@ VIEWS.ajustes = async (el) => {
       await call('/api/staff/whatsapp/test', { method: 'POST', body: { phone: $('#wTestPhone', el).value } });
       toast('Mensaje de prueba enviado');
     } catch (ex) { toast(ex.message, 'err'); }
+  };
+};
+
+/* ---------- Volvieron por WhatsApp ---------- */
+
+function waCard(st) {
+  const w = st.whatsapp || { byKind: [] };
+  const k = (kind) => w.byKind.find((x) => x.via_kind === kind) || { clientes: 0, n: 0, total: 0 };
+  const sure = k('seguro'), maybe = k('probable');
+  const total = sure.total + maybe.total;
+  const share = w.total30 ? Math.round((total / w.total30) * 100) : 0;
+  return `
+    <section class="card wa-back">
+      <div class="row between"><h2>Volvieron por WhatsApp</h2><span class="muted small">Últimos 30 días</span></div>
+      <div class="kpis sm">
+        <div class="kpi"><small>Clientes</small><b>${w.clientes}</b></div>
+        <div class="kpi"><small>Pedidos</small><b>${sure.n + maybe.n}</b></div>
+        <div class="kpi"><small>Plata</small><b>${money(total)}</b><span>${share}% de las ventas</span></div>
+      </div>
+      <p class="muted small">Seguro: ${money(sure.total)} en ${sure.n} pedidos que entraron desde el link del mensaje. Probable: ${money(maybe.total)} en ${maybe.n} pedidos dentro de los 14 días de recibir un mensaje.</p>
+    </section>`;
+}
+
+function resultLine(m) {
+  const out = [];
+  if (m.opened_at) out.push('Abrió el link');
+  if (m.back_sure) out.push(`Volvió y compró ${money(m.back_sure)}, entrando desde este mensaje`);
+  else if (m.back_maybe) out.push(`Volvió y compró ${money(m.back_maybe)}, probablemente por este mensaje`);
+  return out.length ? `<small class="result">${out.join(' · ')}</small>` : '';
+}
+
+/* ---------- Mostrar en vivo ---------- */
+
+const LIVE = [['confirmado', 'Pedido confirmado'], ['listo', 'Pedido listo'], ['reserva', 'Confirmar reserva'], ['resena', 'Pedido de reseña'], ['vuelta', 'Volvé al local'],
+  ['fidelidad', 'Descuento por visitas'], ['cumple', 'Cumpleaños'], ['queja', 'Queja al dueño'], ['semanal', 'Informe semanal'], ['mensual', 'Resumen del mes']];
+
+function liveBox(camp) {
+  const cw = P.settings?.whatsapp?.mode === 'chatwoot';
+  return `
+    <section class="card live">
+      <h2>Mostrar en vivo</h2>
+      <p class="muted small">Elegí un celular y tocá un mensaje: llega al instante, armado con los datos reales del panel.</p>
+      <div class="row gap wrap live-to">
+        <select class="input" id="lvWho">
+          ${camp.contacts.map((c, i) => `<option value="${i}">${esc(c.name)} · +${esc(c.phone)}</option>`).join('')}
+          <option value="otro">Otro número</option>
+        </select>
+        <input class="input" id="lvName" placeholder="Nombre">
+        <input class="input" id="lvPhone" inputmode="tel" placeholder="WhatsApp, ej: 5491123456789">
+      </div>
+      ${cw ? '<p class="note small">Modo de pruebas: todos los mensajes llegan a la conversación de Chatwoot de Ajustes.</p>' : ''}
+      <div class="live-btns">${LIVE.map(([k, l]) => `<button class="btn" data-live="${k}">${icon('send', 14)}<span>${l}</span></button>`).join('')}</div>
+    </section>
+    <p class="sample-note">${icon('people', 16)} Los ${camp.sample} clientes de muestra nunca reciben mensajes.</p>`;
+}
+
+function bindLive(el, camp) {
+  const who = $('#lvWho', el);
+  const paint = () => {
+    const other = who.value === 'otro';
+    $('#lvName', el).hidden = !other;
+    $('#lvPhone', el).hidden = !other;
+  };
+  who.onchange = paint;
+  paint();
+  $('.live-btns', el).onclick = async (e) => {
+    const b = e.target.closest('[data-live]');
+    if (!b) return;
+    let name, phone;
+    if (who.value === 'otro') { name = $('#lvName', el).value.trim(); phone = $('#lvPhone', el).value.trim(); }
+    else ({ name, phone } = camp.contacts[Number(who.value)]);
+    b.disabled = true;
+    try {
+      await call('/api/staff/demo', { method: 'POST', body: { kind: b.dataset.live, name, phone } });
+      toast(`Enviado: ${b.textContent.trim()}`);
+    } catch (ex) { toast(ex.message, 'err'); }
+    b.disabled = false;
+  };
+}
+
+/* ---------- A quién le llegan los avisos ---------- */
+
+const contactRow = (c) => `<div class="row gap ct-row"><input class="input" data-ct-name value="${esc(c.name || '')}" placeholder="Nombre"><input class="input" data-ct-phone inputmode="tel" value="${esc(c.phone || '')}" placeholder="WhatsApp, ej: 5491123456789"><button type="button" class="icon-btn sm" data-ct-del title="Quitar">${icon('x', 14)}</button></div>`;
+
+function contactsCard(list) {
+  return `
+      <section class="card">
+        <h2>A quién le llegan estos avisos</h2>
+        <p class="muted small">Informe de los lunes, resumen del mes, quejas y reservas canceladas van a cada persona de la lista (hasta 10). Por ejemplo: vos y el dueño del local.</p>
+        <div id="ctList">${(list.length ? list : [{}]).map(contactRow).join('')}</div>
+        <button type="button" class="btn sm mt" id="ctAdd">${icon('plus', 14)} Agregar persona</button>
+      </section>`;
+}
+
+function bindContacts(el) {
+  $('#ctAdd', el).onclick = () => {
+    if ($$('.ct-row', el).length >= 10) return toast('Hasta 10 personas', 'err');
+    $('#ctList', el).insertAdjacentHTML('beforeend', contactRow({}));
+  };
+  $('#ctList', el).onclick = (e) => {
+    const d = e.target.closest('[data-ct-del]');
+    if (d) d.closest('.ct-row').remove();
+  };
+}
+
+function readContactsFrom(el) {
+  return $$('.ct-row', el).map((r) => ({ name: $('[data-ct-name]', r).value.trim(), phone: $('[data-ct-phone]', r).value.trim() })).filter((c) => c.name || c.phone);
+}
+
+/* ---------- Agotados ---------- */
+
+VIEWS.agotados = async (el) => {
+  const rows = await call('/api/staff/stock');
+  const cats = [...new Set(rows.map((r) => r.category))];
+  const out = rows.filter((r) => r.sold_out);
+  el.innerHTML = `
+    <header class="vh"><h1>Agotados</h1><p class="muted">Marcá lo que se terminó. Desaparece de la carta al instante y vuelve cuando lo desmarcás.</p></header>
+    ${out.length ? `<div class="soldout-now">${icon('x', 16)}<span>Agotado ahora: <b>${out.map((r) => esc(r.name)).join(', ')}</b></span></div>` : ''}
+    ${cats.map((cat) => `
+      <section class="card">
+        <h2>${esc(cat || 'Sin categoría')}</h2>
+        ${rows.filter((r) => r.category === cat).map((r) => `
+          <label class="mrow so ${r.sold_out ? 'off' : ''}">
+            ${r.image ? `<img src="${esc(r.image)}" alt="">` : `<span class="noimg">${icon('image', 18)}</span>`}
+            <div class="grow"><b>${esc(r.name)}</b><small class="muted">${r.sold_out ? 'Agotado' : 'Disponible'}</small></div>
+            <span class="so-label">Agotado</span>
+            <span class="switch"><input type="checkbox" data-so="${r.id}" ${r.sold_out ? 'checked' : ''}><span></span></span>
+          </label>`).join('')}
+      </section>`).join('')}`;
+  el.onchange = async (e) => {
+    const t = e.target.closest('[data-so]');
+    if (!t) return;
+    try {
+      await call(`/api/staff/stock/${t.dataset.so}`, { method: 'PUT', body: { sold_out: t.checked } });
+      toast(t.checked ? 'Marcado como agotado' : 'Disponible de nuevo');
+      VIEWS.agotados(el);
+    } catch (ex) { toast(ex.message, 'err'); }
+  };
+};
+
+/* ---------- Opiniones ---------- */
+
+const starsHtml = (n) => `<span class="stars-sm">${[1, 2, 3, 4, 5].map((i) => `<i class="${i <= n ? 'on' : ''}">${icon('star', 14)}</i>`).join('')}</span>`;
+
+VIEWS.opiniones = async (el) => {
+  const d = await call('/api/staff/reviews');
+  const f = d.funnel;
+  const p = (n) => (f.sent ? Math.round((n / f.sent) * 100) : 0);
+  const steps = [['Pedidos de reseña enviados', f.sent], ['Abrieron el link', f.opened], ['Calificaron', f.rated], ['Pusieron 4 o 5 estrellas', f.good], ['Tocaron "Dejar reseña en Google"', f.google]];
+  el.innerHTML = `
+    <header class="vh"><h1>Opiniones</h1><p class="muted">${d.total ? `Promedio ${(d.avg || 0).toFixed(1).replace('.', ',')} de 5 en ${d.total} opiniones. ` : ''}Con 4 o 5 estrellas los invitamos a Google; con 3 o menos, la queja te llega solo a vos.</p></header>
+    <section class="card">
+      <div class="row between"><h2>Del mensaje a Google</h2><span class="muted small">Últimos 30 días</span></div>
+      <div class="funnel">${steps.map(([l, n]) => `<div class="fn-row"><span class="fn-label">${l}</span><div class="fn-bar"><i style="width:${f.sent ? Math.max(2, p(n)) : 0}%"></i></div><b>${n}</b><small class="muted">${p(n)}%</small></div>`).join('')}</div>
+      <p class="muted small mt">Google no avisa cuándo se publica una reseña, así que contamos el toque en el botón.</p>
+    </section>
+    <div class="tabs" id="rtabs">
+      ${[['all', 'Todas'], ['bad', 'Quejas (3 o menos)'], ['good', '4 y 5 estrellas']].map(([k, l], i) => `<button data-f="${k}" class="${i === 0 ? 'on' : ''}">${l} <span>${d.rows.filter((r) => k === 'all' || (k === 'bad' ? r.stars <= 3 : r.stars >= 4)).length}</span></button>`).join('')}
+    </div>
+    <section class="card flush"><div id="rlist"></div></section>`;
+  const paint = (k) => {
+    const list = d.rows.filter((r) => k === 'all' || (k === 'bad' ? r.stars <= 3 : r.stars >= 4));
+    $('#rlist', el).innerHTML = list.length ? list.map((r) => `
+      <div class="rev ${r.stars <= 3 ? 'bad' : ''}">
+        <div class="row between wrap"><div class="row gap">${starsHtml(r.stars)}<b>${esc(r.customer_name || r.to_name || 'Cliente')}</b></div><span class="muted small">${esc(fmtDateTime(r.created_at, TZ()))}</span></div>
+        ${r.comment ? `<p>${esc(r.comment)}</p>` : ''}
+        <div class="row gap wrap small">${r.google_at ? '<span class="pill ok">Fue a Google</span>' : ''}${r.stars <= 3 && r.customer_phone ? `<a href="https://wa.me/${esc(r.customer_phone)}" target="_blank" rel="noopener">Escribirle por WhatsApp</a>` : ''}</div>
+      </div>`).join('') : '<p class="empty">Todavía no hay opiniones.</p>';
+  };
+  paint('all');
+  $('#rtabs', el).onclick = (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    $$('#rtabs button', el).forEach((x) => x.classList.toggle('on', x === b));
+    paint(b.dataset.f);
   };
 };
 
